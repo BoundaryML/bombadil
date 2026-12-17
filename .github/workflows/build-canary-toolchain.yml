@@ -1,0 +1,105 @@
+name: Build BAML Canary Toolchain (One-Time Helper)
+
+on:
+  workflow_dispatch:
+    inputs:
+      baml_sha:
+        description: "BoundaryML/baml commit SHA to build"
+        type: string
+        default: "79cd61882c3feb0988a83a428d966785602bfc45"
+      release_tag:
+        description: "Release tag on this repo to attach tarballs to"
+        type: string
+        default: "baml-canary-79cd61882c"
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux-toolchain:
+    name: Build BAML canary (${{ matrix.target }})
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+    steps:
+      - name: Checkout BoundaryML/baml
+        uses: actions/checkout@v4
+        with:
+          repository: BoundaryML/baml
+          ref: ${{ inputs.baml_sha }}
+          fetch-depth: 1
+          path: baml
+
+      - name: Install Rust 1.100.1 + wasm32 + llvm-tools
+        run: |
+          set -euo pipefail
+          rustup toolchain install 1.100.1 --profile minimal --component llvm-tools --target wasm32-unknown-unknown --target "${{ matrix.target }}"
+          rustup default 1.100.1
+          rustc -vV
+          cargo --version
+
+      - name: Install native build deps
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends pkg-config libssl-dev cmake clang lld
+
+      - name: Build baml-cli (--release)
+        working-directory: baml/baml_language
+        run: |
+          cargo build --release --target "${{ matrix.target }}" -p baml_cli --bin baml-cli
+
+      - name: Stage native runtime, stdlib archives, Rust SDK, and wasm32 archives
+        working-directory: baml
+        env:
+          TARGET: ${{ matrix.target }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+        run: |
+          set -euo pipefail
+          STAGING="$RUNNER_TEMP/baml-staging"
+          mkdir -p "$STAGING/bin" "$STAGING/lib/wasm32-unknown-unknown"
+          cp "baml_language/target/$TARGET/release/baml-cli" "$STAGING/bin/baml-cli"
+          ln -sf baml-cli "$STAGING/bin/baml"
+
+          python3 scripts/baml-native-toolchain build-libs --out "$STAGING" --target "$TARGET"
+          python3 scripts/baml-native-toolchain stage-sdk --out "$STAGING"
+
+          ./baml_language/scripts/build-wasm-libs.sh --out-dir "$STAGING/lib/wasm32-unknown-unknown"
+          python3 - "$STAGING" <<'PY'
+          import json, subprocess, sys
+          from pathlib import Path
+          staging = Path(sys.argv[1])
+          meta = json.loads(subprocess.check_output(
+              ["cargo", "metadata", "--format-version", "1", "--no-deps", "--offline"],
+              cwd="baml_language",
+          ))
+          members = set(meta["workspace_members"])
+          std_crates = sorted(
+              p["name"] for p in meta["packages"]
+              if p["id"] in members and p["name"].startswith("std_")
+              and any("staticlib" in t["crate_types"] for t in p["targets"])
+          )
+          (staging / "lib/wasm32-unknown-unknown/native-libs.json").write_text(
+              json.dumps({"runtime": "bex2_wasm_runtime", "std": std_crates}, indent=2) + "\n"
+          )
+          PY
+
+          echo "0.28.1-canary.79cd61882c" > "$STAGING/VERSION"
+          python3 scripts/baml-native-toolchain check "$STAGING" --target "$TARGET"
+
+          TARBALL="$RUNNER_TEMP/${RELEASE_TAG}-${TARGET}.tar.gz"
+          tar -C "$STAGING" -czf "$TARBALL" .
+          ls -lh "$TARBALL"
+          echo "TARBALL=$TARBALL" >> "$GITHUB_ENV"
+
+      - name: Upload toolchain tarball to release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release upload "${{ inputs.release_tag }}" "$TARBALL" --repo "${{ github.repository }}" --clobber
