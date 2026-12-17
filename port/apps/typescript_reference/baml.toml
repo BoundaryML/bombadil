@@ -1,0 +1,5 @@
+[package]
+name = "typescript_reference"
+
+[dependencies]
+clap = { workspace = true }

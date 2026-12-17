@@ -1,0 +1,13 @@
+[package]
+name = "bombadil_terminal"
+
+[dependencies]
+antithesis_fuzzer = { workspace = true }
+boa_js = { workspace = true }
+bombadil = { workspace = true }
+bombadil_schema = { workspace = true }
+bombadil_trace = { workspace = true }
+hegel_test = { workspace = true }
+pty_ghostty = { workspace = true }
+small_string = { workspace = true }
+stdx = { workspace = true }
