@@ -1110,7 +1110,7 @@ function _serve_embedded_asset(path: string) -> HttpResponse throws never {
 }
 
 // ---------------------------------------------------------------------------
-// HTTP/1.1 + SSE server over `baml.net.TcpListener`
+// Native HTTP + SSE server powered by `baml.http.Server`
 // ---------------------------------------------------------------------------
 
 /// Runs the inspect server until `stop` is cancelled (or forever if `stop` is null).
@@ -1133,18 +1133,11 @@ function serve_with_cancel(
     };
     let state = AppState.new(trace);
     let address = `0.0.0.0:${port}`;
-    let listener = baml.net.TcpListener.bind(address) catch (e) {
+    let server = baml.http.Server.bind(address) catch (e) {
         let io: baml.errors.Io =>
             throw InspectError.new(`failed to bind ${address}: ${io.message}`),
     };
-    defer {
-        listener.close() catch (_) {
-            baml.errors.Io => {},
-        };
-    }
-    let local = listener.local_addr() catch (_) {
-        baml.errors.Io => address,
-    };
+    let local = server.addr();
     if let ch: baml.sync.Channel<string> = bound_addr {
         ch.send(local) catch (_) {
             baml.sync.ChannelClosed => {},
@@ -1155,7 +1148,22 @@ function serve_with_cancel(
     if (open_browser) {
         _open_in_browser(url);
     }
-    _accept_loop(listener, local, state, stop);
+    let serve_task = if let token: baml.spawn.CancelToken = stop {
+        spawn with token {
+            server.serve((req) -> { _handle_server_request(req, state, stop) }) catch (_) {
+                baml.errors.Io => {},
+            };
+        }
+    } else {
+        spawn {
+            server.serve((req) -> { _handle_server_request(req, state, null) }) catch (_) {
+                baml.errors.Io => {},
+            };
+        }
+    };
+    await serve_task catch (_) {
+        baml.panics.Cancelled => {},
+    };
 }
 
 function _open_in_browser(url: string) -> void throws never {
@@ -1168,99 +1176,27 @@ function _open_in_browser(url: string) -> void throws never {
     };
 }
 
-function _spawn_stop_watcher(token: baml.spawn.CancelToken, local_addr: string) -> void
-    throws never
-{
-    spawn {
-        while (!token.is_cancelled()) {
-            baml.sys.sleep(baml.time.Duration.from_milliseconds(25));
-        }
-        let wakeup = local_addr.replace("0.0.0.0:", "127.0.0.1:");
-        let poke = baml.net.TcpStream.connect(
-            wakeup,
-            timeout = baml.time.Duration.from_milliseconds(100),
-        ) catch (_) {
-            baml.errors.Io | baml.errors.Timeout => null,
-        };
-        if let s: baml.net.TcpStream = poke {
-            s.close() catch (_) {
-                baml.errors.Io => {},
-            };
-        }
-    };
-}
-
-function _is_stopped(stop: baml.spawn.CancelToken?) -> bool throws never {
-    if let token: baml.spawn.CancelToken = stop {
-        token.is_cancelled()
-    } else {
-        false
+function _request_path(raw_target: string) -> string throws never {
+    match (raw_target.index_of("?")) {
+        let idx: int => raw_target.slice(0, idx),
+        null => raw_target,
     }
 }
 
-/// Accept loop that stops cleanly when `stop` is cancelled. A 25ms watcher
-/// connects to loopback once `stop` is cancelled so `listener.accept()` wakes
-/// up promptly on macOS without racing `listener.close()` or churning cancelled
-/// `accept()` futures.
-function _accept_loop(
-    listener: baml.net.TcpListener,
-    local_addr: string,
+function _handle_server_request(
+    req: baml.http.ServerRequest,
     state: AppState,
     stop: baml.spawn.CancelToken?,
-) -> void throws never {
-    if let token: baml.spawn.CancelToken = stop {
-        _spawn_stop_watcher(token, local_addr);
-    }
-    while (!_is_stopped(stop)) {
-        let conn = listener.accept() catch (_) {
-            baml.errors.Io => return,
-        };
-        if (_is_stopped(stop)) {
-            conn.close() catch (_) {
-                baml.errors.Io => {},
-            };
-            return;
-        }
-        spawn {
-            _handle_connection(conn, state, stop);
-        };
-    }
-}
-
-class _HttpRequest {
-    method: string,
-    path: string,
-}
-
-function _handle_connection(
-    conn: baml.net.TcpStream,
-    state: AppState,
-    stop: baml.spawn.CancelToken?,
-) -> void throws never {
-    defer {
-        conn.close() catch (_) {
-            baml.errors.Io => {},
-        };
-    }
-    let req = _read_http_request(conn) ?? return;
-    if (!req.method || !req.path) {
-        _write_http_response(conn, HttpResponse.status_only(400, "Bad Request"));
-        return;
-    }
+) -> baml.http.Response throws never {
+    let path = _request_path(req.url);
     if (!(req.method is "GET" | "HEAD")) {
-        _write_http_response(conn, HttpResponse.status_only(405, "Method Not Allowed"));
-        return;
+        return baml.http.Response.new(405, {}, "".to_utf8());
     }
-    if (req.path == "/api/trace/stream") {
-        _serve_sse_stream(conn, state, stop);
-        return;
+    if (path == "/api/trace/stream") {
+        return _serve_sse_stream(state, stop);
     }
-    let response = route_request(state, req.method, req.path);
-    if (req.method == "HEAD") {
-        response.headers.set("content-length", `${response.body.length()}`);
-        response.body = "".to_utf8();
-    }
-    _write_http_response(conn, response);
+    let response = route_request(state, req.method, path);
+    baml.http.Response.new(response.status, response.headers, response.body)
 }
 
 /// Routes an HTTP request to an `HttpResponse`.
@@ -1285,136 +1221,50 @@ function route_request(state: AppState, method: string, path: string) -> HttpRes
     _serve_embedded_asset(path)
 }
 
-function _find_header_end(buf: uint8array) -> (int, int)? throws never {
-    let n = buf.length();
-    let i = 0;
-    while (i + 1 < n) {
-        if (i + 3 < n && buf[i] == 13 && buf[i + 1] == 10 && buf[i + 2] == 13 && buf[i + 3] == 10) {
-            return (i, i + 4);
-        }
-        if (buf[i] == 10 && buf[i + 1] == 10) {
-            return (i, i + 2);
-        }
-        i += 1;
-    }
-    null
-}
-
-function _read_http_headers(conn: baml.net.TcpStream) -> (uint8array, (int, int)?)? throws never {
-    let raw = "".to_utf8();
-    let header_bounds: (int, int)? = null;
-    while (raw.length() < 16384) {
-        let buf = conn.read(4096) catch (_) {
-            baml.errors.Io => return null,
-        };
-        let bytes = buf ?? break;
-        if (bytes.length() == 0) {
-            break;
-        }
-        raw = raw.concat(bytes);
-        header_bounds = _find_header_end(raw);
-        if (header_bounds != null) {
-            break;
-        }
-    }
-    if (raw.length() == 0) {
-        return null;
-    }
-    (raw, header_bounds)
-}
-
-function _read_http_request(conn: baml.net.TcpStream) -> _HttpRequest? throws never {
-    let (let raw, let header_bounds) = _read_http_headers(conn) ?? return null;
-    let (let header_end, _) = header_bounds ?? (raw.length(), raw.length());
-    let lines = raw.slice(0, header_end).to_string().split("\n");
-    let parts = (lines.at(0) ?? "").trim().split(" ");
-    if (parts.length() < 2) {
-        return _HttpRequest {
-            method: "",
-            path: "",
-        };
-    }
-    let raw_target = parts[1];
-    let path = match (raw_target.index_of("?")) {
-        let idx: int => raw_target.slice(0, idx),
-        null => raw_target,
-    };
-    _HttpRequest {
-        method: parts[0],
-        path: path,
-    }
-}
-
-function _write_http_response(conn: baml.net.TcpStream, response: HttpResponse) -> void
-    throws never
-{
-    let lines: string[] = [`HTTP/1.1 ${response.status} ${response.reason}`];
-    for (let k in response.headers.keys()) {
-        lines.push(`${k}: ${response.headers[k]}`);
-    }
-    if (!response.headers.has("content-length")) {
-        lines.push(`content-length: ${response.body.length()}`);
-    }
-    lines.push("connection: close");
-    let head = `${lines.join("\r\n")}\r\n\r\n`.to_utf8();
-    _write_all(conn, head);
-    if (response.body.length() > 0) {
-        _write_all(conn, response.body);
-    }
-}
-
-function _write_all(conn: baml.net.TcpStream, data: uint8array) -> bool throws never {
-    let offset = 0;
-    let total = data.length();
-    while (offset < total) {
-        let slice = if (offset == 0) {
-            data
-        } else {
-            data.slice(offset, total)
-        };
-        let written = conn.write_some(slice) catch (_) {
-            baml.errors.Io => return false,
-        };
-        if (written <= 0) {
-            return false;
-        }
-        offset += written;
-    }
-    true
-}
-
 /// Streams newly appended trace states over Server-Sent Events (`text/event-stream`)
 /// until the trace finishes, hits an error, or the client disconnects.
-function _serve_sse_stream(
-    conn: baml.net.TcpStream,
-    state: AppState,
-    stop: baml.spawn.CancelToken?,
-) -> void throws never {
-    let head = "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\ncache-control: no-cache\r\nconnection: close\r\n\r\n";
-    if (!_write_all(conn, head.to_utf8())) {
-        return;
-    }
-    let sent = 0;
-    while (true) {
-        if let token: baml.spawn.CancelToken = stop {
-            if (token.is_cancelled()) {
+function _serve_sse_stream(state: AppState, stop: baml.spawn.CancelToken?) -> baml.http.Response
+    throws never
+{
+    let resp = baml.http.Response.new_streaming(200, {
+        "content-type": "text/event-stream",
+        "cache-control": "no-cache",
+    });
+    spawn {
+        defer {
+            let _ = resp.end() catch (_) {
+                baml.errors.Io => null,
+            };
+        }
+        let sent = 0;
+        while (true) {
+            if let token: baml.spawn.CancelToken = stop {
+                if (token.is_cancelled()) {
+                    return;
+                }
+            }
+            let current = scan(state, state.trace, true) catch (_) {
+                InspectError => return,
+            };
+            let scanned = current.scanned ?? return;
+            while (sent < scanned.entries.length()) {
+                let chunk = `data: ${scanned.entries[sent]}\n\n`.to_utf8();
+                let wrote = {
+                    let _ = resp.write(chunk);
+                    true
+                } catch (_) {
+                    baml.errors.Io => false,
+                };
+                if (!wrote) {
+                    return;
+                }
+                sent += 1;
+            }
+            if (!scanned.unfinished || scanned.error != null) {
                 return;
             }
+            baml.sys.sleep(baml.time.Duration.from_milliseconds(100));
         }
-        let current = scan(state, state.trace, true) catch (_) {
-            InspectError => return,
-        };
-        let scanned = current.scanned ?? return;
-        while (sent < scanned.entries.length()) {
-            let chunk = `data: ${scanned.entries[sent]}\n\n`.to_utf8();
-            if (!_write_all(conn, chunk)) {
-                return;
-            }
-            sent += 1;
-        }
-        if (!scanned.unfinished || scanned.error != null) {
-            return;
-        }
-        baml.sys.sleep(baml.time.Duration.from_milliseconds(100));
-    }
+    };
+    resp
 }

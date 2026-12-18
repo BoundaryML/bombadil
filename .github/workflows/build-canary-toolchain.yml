@@ -90,7 +90,8 @@ jobs:
           )
           PY
 
-          echo "0.28.1-canary.79cd61882c" > "$STAGING/VERSION"
+          SHORT_SHA="${BAML_SHA:0:10}"
+          echo "0.28.1-canary.${SHORT_SHA}" > "$STAGING/VERSION"
           python3 scripts/baml-native-toolchain check "$STAGING" --target "$TARGET"
 
           TARBALL="$RUNNER_TEMP/${RELEASE_TAG}-${TARGET}.tar.gz"

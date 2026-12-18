@@ -11,7 +11,7 @@ inputs:
   release-tag:
     description: GitHub release tag hosting the canary toolchain tarballs
     required: false
-    default: baml-canary-79cd61882c
+    default: baml-canary-4e873d574e
   with-rust:
     description: Install Rust 1.100.1 toolchain
     required: false
@@ -87,7 +87,7 @@ runs:
           ~/.cargo/registry/cache/
           ~/.cargo/git/db/
           port/.baml/rust/target
-        key: baml-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.scope }}-${{ hashFiles('port/Cargo.lock', 'port/Cargo.toml', 'port/packages/**/*.rs', 'port/packages/**/Cargo.toml', 'port/apps/**/*.rs', 'port/apps/**/Cargo.toml') }}
+        key: baml-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.scope }}-${{ hashFiles('port/Cargo.lock', 'port/Cargo.toml', 'port/packages/**/*.rs', 'port/packages/**/Cargo.toml', 'port/apps/**/*.rs', 'port/apps/**/Cargo.toml') }}
         restore-keys: |
-          baml-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.scope }}-
-          baml-v1-${{ runner.os }}-${{ runner.arch }}-
+          baml-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.scope }}-
+          baml-v2-${{ runner.os }}-${{ runner.arch }}-

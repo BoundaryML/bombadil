@@ -1,5 +1,5 @@
 import type { Cell } from "@antithesishq/bombadil";
-import type { ActionGenerator } from "@antithesishq/bombadil/actions";
+import type { ActionGenerator, Range } from "@antithesishq/bombadil/actions";
 import {
   actions,
   weighted,
@@ -14,6 +14,7 @@ import {
   isVisible,
   queryAll,
   Viewport,
+  wheelScrolls,
 } from "@antithesishq/bombadil/browser/dom";
 
 const contentType = extract((state) => state.document.contentType);
@@ -32,15 +33,10 @@ const canGoForwardSameOrigin = extract((state) => {
   }
 });
 
+/** The most recent action, or `null` if there is none. */
 export const lastAction: Cell<Action | null> = extract(
   (state) => state.lastAction,
 ).setStateKeyBehavior("excluded");
-
-const body = extract((state) => {
-  return state.document.body
-    ? { scrollHeight: state.document.body.scrollHeight }
-    : null;
-});
 
 const window = extract((state) => {
   return {
@@ -55,6 +51,7 @@ const window = extract((state) => {
   };
 });
 
+/** Waits, unless the last action was a wait. */
 export const waitOnce: ActionGenerator<ActionTemplate> = actions(() => {
   if (lastAction.current !== "Wait") {
     return ["Wait"];
@@ -63,44 +60,42 @@ export const waitOnce: ActionGenerator<ActionTemplate> = actions(() => {
   }
 });
 
+const wheels = extract((state) =>
+  wheelScrolls(new Viewport(state.window)),
+).setStateKeyBehavior("excluded");
+
+/**
+ * Scrolls the page and the scroll containers in it with the mouse wheel. Each
+ * one is scrolled forward until its end, and then back to its start in one go.
+ */
 export const scroll: ActionGenerator<ActionTemplate> = actions(() => {
   if (contentType.current !== "text/html") return [];
 
-  if (!body.current) return [];
-
-  const scrollYMax = body.current.scrollHeight - window.current.inner.height;
-  const scrollYMaxDiff = scrollYMax - window.current.scroll.y;
-
-  if (scrollYMaxDiff >= 1) {
-    return [
-      {
-        Scroll: {
-          origin: {
-            x: window.current.inner.width / 2,
-            y: window.current.inner.height / 2,
-          },
-          delta: {
-            x: 0,
-            y: Math.min(window.current.inner.height / 2, scrollYMaxDiff),
-          },
-        },
+  const scrolls: ActionTemplate[] = [];
+  for (const wheel of wheels.current) {
+    let distance: Range;
+    if (wheel.forward >= 1) {
+      // We scroll at least half a page, and at most to the end, so that one
+      // scroll can get deep into a long list. A container that snaps would
+      // snap back from half a page, so there we scroll exactly one page.
+      const step = wheel.snaps ? wheel.size : wheel.size / 2;
+      distance =
+        wheel.snaps || wheel.forward <= step
+          ? Math.min(step, wheel.forward)
+          : [step, wheel.forward];
+    } else if (wheel.backward >= 1) {
+      distance = -wheel.backward;
+    } else {
+      continue;
+    }
+    scrolls.push({
+      Scroll: {
+        origin: wheel.origin,
+        delta: wheel.horizontal ? { x: distance, y: 0 } : { x: 0, y: distance },
       },
-    ];
-  } else if (window.current.scroll.y > 0) {
-    return [
-      {
-        Scroll: {
-          origin: {
-            x: window.current.inner.width / 2,
-            y: window.current.inner.height / 2,
-          },
-          delta: { x: 0, y: -window.current.scroll.y },
-        },
-      },
-    ];
+    });
   }
-
-  return [];
+  return scrolls;
 });
 
 // Clicks
@@ -214,6 +209,7 @@ const clickablePoints = extract((state) => {
   return targets;
 }).setStateKeyBehavior("default");
 
+/** Clicks visible links, form controls, labels, and clickable ARIA roles. */
 export const clicks: ActionGenerator<ActionTemplate> = actions(() => {
   if (contentType.current !== "text/html") return [];
   return (clickablePoints.current ?? []).map(({ fingerprint, point }) => ({
@@ -390,6 +386,7 @@ const activeInput = extract((state) => {
   return null;
 });
 
+/** Types generated text or presses a key in the focused input or text area. */
 export const inputs: ActionGenerator<ActionTemplate> = actions(() => {
   if (contentType.current !== "text/html") return [];
   const type = activeInput.current;
@@ -508,22 +505,26 @@ export const viewports: ActionGenerator<ActionTemplate> = actions(() => {
 
 // Navigation
 
+/** Goes back in the navigation history. */
 export const back: ActionGenerator<ActionTemplate> = actions(() => {
   if (canGoBack.current) return ["Back"];
   return [];
 });
 
+/** Goes forward in the navigation history, staying on the same origin. */
 export const forward: ActionGenerator<ActionTemplate> = actions(() => {
   if (canGoForwardSameOrigin.current) return ["Forward"];
   return [];
 });
 
+/** Reloads the page, unless the last action was a reload or a wait. */
 export const reload: ActionGenerator<ActionTemplate> = actions(() => {
   if (lastAction.current !== "Reload" && lastAction.current !== "Wait")
     return ["Reload"];
   return [];
 });
 
+/** Goes back, forward, or reloads. */
 export const navigation: ActionGenerator<ActionTemplate> = weighted([
   [10, back],
   [1, forward],

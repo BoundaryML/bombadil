@@ -987,7 +987,7 @@ function _raw_http_request(addr: string, method: string, path: string, body: str
     } else {
         `${method} ${path} HTTP/1.1\r\nHost: ${addr}\r\nConnection: close\r\n\r\n`.to_utf8()
     };
-    let _ = _write_all(conn, req);
+    conn.write(req);
     let chunks: string[] = [];
     while (true) {
         let buf = conn.read(8192);

@@ -118,7 +118,7 @@ testset "snapshot and real package parity" {
         ]);
 
         let output = generate_reference(exported);
-        assert.equal(output.byte_length(), 25040);
+        assert.equal(output.byte_length(), 28769);
         assert.contains(output, "### @antithesishq/bombadil\n\n");
         assert.contains(output, "### @antithesishq/bombadil/actions\n\n");
         assert.contains(output, "### @antithesishq/bombadil/browser\n\n");
@@ -138,7 +138,7 @@ testset "snapshot and real package parity" {
         assert.contains(output, "##### State\n\n");
         assert.contains(
             output,
-            `export { Cell, JSON, StateKeyBehavior } from "@antithesishq/bombadil/internal";`,
+            `export { Cell, JSON, StateKeyBehavior, TimeUnit } from "@antithesishq/bombadil/internal";`,
         );
         assert.contains(
             output,
@@ -173,7 +173,7 @@ testset "snapshot and real package parity" {
         ]);
 
         let output = generate_reference(exported);
-        assert.equal(output.byte_length(), 21447);
+        assert.equal(output.byte_length(), 24911);
         assert.contains(output, "### @antithesishq/bombadil/terminal\n\n");
         assert.is_true(!output.includes("### @antithesishq/bombadil/browser"));
         // Merged `enum Attributes` + `namespace Attributes` appear under one heading in source order.

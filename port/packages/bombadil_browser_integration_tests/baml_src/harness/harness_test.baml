@@ -2,53 +2,6 @@
 // (static files, 307 directory redirect, download, delay, redirect, secret auth,
 // SSE streaming, WebSocket conversation), and chrome_variant.
 
-function _ws_client_send_masked(stream: baml.net.TcpStream, text: string) -> void
-    throws baml.errors.Io
-{
-    let payload = text.to_utf8();
-    let mask = uint8array.from_array([0x37, 0xFA, 0x21, 0x3D]) catch (e) {
-        baml.errors.InvalidArgument => baml.sys.panic(e.message),
-    };
-    let header = uint8array.from_array([0x81, 0x80 | payload.length()]) catch (e) {
-        baml.errors.InvalidArgument => baml.sys.panic(e.message),
-    };
-    let masked = uint8array.zeroes(payload.length()) catch (e) {
-        baml.errors.InvalidArgument => baml.sys.panic(e.message),
-    };
-    let i = 0;
-    while (i < payload.length()) {
-        masked[i] = payload[i] ^ mask[i & 3];
-        i += 1;
-    }
-    stream.write(header);
-    stream.write(mask);
-    stream.write(masked);
-}
-
-function _ws_client_read_text(stream: baml.net.TcpStream) -> string throws baml.errors.Io {
-    let buf = uint8array.zeroes(0) catch (e) {
-        baml.errors.InvalidArgument => baml.sys.panic(e.message),
-    };
-    while (buf.length() < 2) {
-        let chunk = stream.read(256)
-            ?? throw baml.errors.Io {
-                message: "EOF reading ws frame header",
-            };
-        buf = buf.concat(chunk);
-    }
-    let len = buf[1] & 0x7F;
-    while (buf.length() < 2 + len) {
-        let chunk = stream.read(256)
-            ?? throw baml.errors.Io {
-                message: "EOF reading ws frame payload",
-            };
-        buf = buf.concat(chunk);
-    }
-    string.from_utf8(buf.slice(2, 2 + len)) catch (e) {
-        baml.errors.InvalidArgument => throw baml.errors.Io { message: e.message },
-    }
-}
-
 testset "harness" {
     test "semaphore_limits_concurrency" {
         let sem = root.Semaphore.new(2);
@@ -87,11 +40,13 @@ testset "harness" {
                 baml.errors.Io => {},
             };
         }
-        conn.write("GET /console-error HTTP/1.1\r\nHost: localhost\r\n\r\n");
+        conn.write(
+            "GET /console-error HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+        );
         let raw = conn.read(4096) ?? b"";
-        let resp_text = string.from_utf8(raw);
-        assert.contains(resp_text, "307 Temporary Redirect");
-        assert.contains(resp_text, "Location: /console-error/");
+        let resp_text = string.from_utf8(raw).to_lower_case();
+        assert.contains(resp_text, "307 temporary redirect");
+        assert.contains(resp_text, "location: /console-error/");
 
         // Directory with trailing slash serves index.html on both primary and secondary ports.
         let r1 = baml.http.fetch(`http://127.0.0.1:${server.port}/console-error/`);
@@ -144,13 +99,13 @@ testset "harness" {
             };
         }
         conn.write(
-            `GET /redirect-to-port/${server.port + 1}/blocked-navigation/outside.html HTTP/1.1\r\nHost: localhost\r\n\r\n`,
+            `GET /redirect-to-port/${server.port + 1}/blocked-navigation/outside.html HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n`,
         );
-        let redir_text = string.from_utf8(conn.read(4096) ?? b"");
-        assert.contains(redir_text, "302 Found");
+        let redir_text = string.from_utf8(conn.read(4096) ?? b"").to_lower_case();
+        assert.contains(redir_text, "302 found");
         assert.contains(
             redir_text,
-            `Location: http://localhost:${server.port + 1}/blocked-navigation/outside.html`,
+            `location: http://localhost:${server.port + 1}/blocked-navigation/outside.html`,
         )
     }
 
@@ -159,22 +114,15 @@ testset "harness" {
         defer {
             server.stop();
         }
-        let conn = baml.net.TcpStream.connect(`127.0.0.1:${server.port}`);
+        let sse = baml.http.send_sse(
+            baml.http.Request.from_url(`http://127.0.0.1:${server.port}/sse`).set_method("GET"),
+        );
         defer {
-            conn.close() catch (_) {
-                baml.errors.Io => {},
-            };
+            sse.close();
         }
-        conn.write("GET /sse HTTP/1.1\r\nHost: localhost\r\n\r\n");
-        let received = "";
-        let attempts = 0;
-        while (!received.includes("data: hi!") && attempts < 10) {
-            let chunk = conn.read(4096) ?? break;
-            received = `${received}${string.from_utf8(chunk)}`;
-            attempts += 1;
-        }
-        assert.contains(received, "text/event-stream");
-        assert.contains(received, "data: hi!")
+        assert.equal(sse.status_code, 200);
+        let ev = sse.next() ?? "";
+        assert.contains(ev, "\"data\":\"hi!\"")
     }
 
     test "http_server_ws_conversation" {
@@ -182,44 +130,19 @@ testset "harness" {
         defer {
             server.stop();
         }
-        let conn = baml.net.TcpStream.connect(`127.0.0.1:${server.port}`);
+        let ws = baml.ws.connect(`ws://127.0.0.1:${server.port}/ws`, {});
         defer {
-            conn.close() catch (_) {
-                baml.errors.Io => {},
+            ws.close(1000, "") catch (_) {
+                baml.errors.InvalidArgument => {},
             };
         }
-        conn.write(
-            "GET /ws HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n",
-        );
-        // Read 101 response + possible coalesced first frame
-        let raw = uint8array.zeroes(0);
-        let end = -1;
-        while (end < 0) {
-            let chunk = conn.read(4096) ?? break;
-            raw = raw.concat(chunk);
-            end = _find_header_end(raw);
-        }
-        let head = string.from_utf8(raw.slice(0, end));
-        assert.contains(head, "101 Switching Protocols");
-        assert.contains(head, "s3pPLMBiTxaQ9kYGzzhZRbK+xOo=");
+        assert.equal(ws.next(), "What's your name?: ");
 
-        let leftover = raw.slice(end + 4, raw.length());
-        let greeting = if (leftover.length() >= 2) {
-            let len = leftover[1] & 0x7F;
-            string.from_utf8(leftover.slice(2, 2 + len))
-        } else {
-            _ws_client_read_text(conn)
-        };
-        assert.equal(greeting, "What's your name?: ");
+        ws.send("My name is Alice");
+        assert.equal(ws.next(), "Nice to meet you Alice");
 
-        _ws_client_send_masked(conn, "My name is Alice");
-        assert.equal(_ws_client_read_text(conn), "Nice to meet you Alice");
-
-        _ws_client_send_masked(conn, "hello");
-        assert.equal(
-            _ws_client_read_text(conn),
-            "Sorry, I did not understand that",
-        )
+        ws.send("hello");
+        assert.equal(ws.next(), "Sorry, I did not understand that")
     }
 
     test "chrome_variant_respects_requires_full_browser" {

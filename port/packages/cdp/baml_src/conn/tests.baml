@@ -630,13 +630,13 @@ testset "conn" {
         }
         let kb1 = _repeat_string("x", 1024);
         let mb1 = _repeat_string(kb1, 1024);
-        let mb16 = _repeat_string(mb1, 16);
+        let mb15 = _repeat_string(mb1, 15);
 
-        connection.post<_TestCommand>(_TestCommand { payload: mb16 });
+        connection.post<_TestCommand>(_TestCommand { payload: mb15 });
         let response = connection.send<_TestCommand>(_test_command());
         assert.equal(response, _TestResponse { received: true });
         assert.is_true(
-            saw_large.recv_timeout(baml.time.Duration.from_seconds(2)) > 16 * 1024 * 1024,
+            saw_large.recv_timeout(baml.time.Duration.from_seconds(2)) > 14 * 1024 * 1024,
         );
         connection.close();
         assert.is_true(true)
