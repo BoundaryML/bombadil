@@ -28,7 +28,7 @@ class ShrinkSettings {
 /// Options for running `shrink`.
 class ShrinkOptions<
     A extends root.render.Format,
-    T extends root.driver.ActionTemplate<A>,
+    T extends root.driver.ActionTemplate<A> & root.driver.FromGeneratedAction,
     St extends root.driver.RunState,
     S extends root.driver.InterfaceSession<Action = A, ActionTemplate = T, State = St>,
     D extends root.driver.InterfaceDriver<Session = S, ActionTemplate = T>,
@@ -36,6 +36,8 @@ class ShrinkOptions<
     W extends root.driver.TraceWriter<A, T, St>,
 > {
     driver: D,
+    /// Bundled specification each run builds its verifier from.
+    specification_bundle: string,
     strategy: () -> Inner throws never,
     trace_writer: (string) -> W throws root.driver.DriverError,
     trace: TraceActions<A>,
@@ -137,7 +139,7 @@ function _validate_output_path(output_path: string, overwrite: bool) -> void thr
 /// each confirmed improvement atomically to `options.output_path`.
 function shrink<
     A extends root.render.Format,
-    T extends root.driver.ActionTemplate<A>,
+    T extends root.driver.ActionTemplate<A> & root.driver.FromGeneratedAction,
     St extends root.driver.RunState,
     S extends root.driver.InterfaceSession<Action = A, ActionTemplate = T, State = St>,
     D extends root.driver.InterfaceDriver<Session = S, ActionTemplate = T>,
@@ -328,7 +330,7 @@ function _run_coordinator_loop(
 
 function _shrink_worker<
     A extends root.render.Format,
-    T extends root.driver.ActionTemplate<A>,
+    T extends root.driver.ActionTemplate<A> & root.driver.FromGeneratedAction,
     St extends root.driver.RunState,
     S extends root.driver.InterfaceSession<Action = A, ActionTemplate = T, State = St>,
     D extends root.driver.InterfaceDriver<Session = S, ActionTemplate = T>,
@@ -364,7 +366,12 @@ function _shrink_worker<
         {
             let attempt_path = baml.path.join([attempts_path, `${job.run_id}`]);
             let writer = (options.trace_writer)(attempt_path);
-            let (let session, let verifier) = options.driver.new_session(job.run_id);
+            let verifier = root.specification.verifier
+                .new_verifier<T>(options.specification_bundle) catch (e) {
+                    let se: root.specification.result.SpecificationError =>
+                        throw se.to_driver_error(),
+                };
+            let session = options.driver.new_session(job.run_id);
             outcome = root.runner.run<A, T, St, S, _ShrinkStrategy<A, T, St, Inner>, W>(
                 session,
                 strategy,

@@ -64,6 +64,8 @@ type TraceDriverTerminal = root.envelope.TraceDriverTerminal;
 
 type TraceDriverBrowser = root.envelope.TraceDriverBrowser;
 
+type TraceDriverExternal = root.envelope.TraceDriverExternal;
+
 type TraceDriverUnknown = root.envelope.TraceDriverUnknown;
 
 type PayloadLocation = root.record.PayloadLocation;

@@ -444,6 +444,27 @@ testset "bombadil_cli_integration" {
         assert.is_true(!md.includes("### bombadil browser"))
     }
 
+    test "renders_external_driver_reference_with_shared_trace" {
+        let md = generate_bombadil_reference("external");
+        assert.equal(_command_headings(md), [
+            "### bombadil external test",
+            "### bombadil external fuzz",
+            "### bombadil external shrink",
+            "### bombadil trace",
+        ]);
+        assert.contains(
+            md,
+            "`bombadil` `external` `test` [`[OPTIONS]`](#options-external-test) [`<COMMAND>...`](#arguments-external-test)",
+        );
+        assert.contains(md, "`--specification <SPECIFICATION_FILE>`");
+        assert.contains(
+            md,
+            "Test an app through its driver, which Bombadil starts as a child process:\n\n```bash\nbombadil external test --specification app.spec.ts -- ./my-driver --device emulator-5554\n```\n\n",
+        );
+        assert.is_true(!md.includes("### bombadil browser"));
+        assert.is_true(!md.includes("### bombadil terminal"))
+    }
+
     test "renders_skill_driver_reference_with_long_about_and_shared_trace" {
         let md = generate_bombadil_reference("skill");
         assert.equal(_command_headings(md), [

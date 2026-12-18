@@ -298,6 +298,15 @@ function _parse_int_opt(raw: string?, fallback: int) -> int throws never {
     }
 }
 
+/// Bundles a user-provided specification, or the defaults provided by Bombadil.
+function bundle_specification(specification_file: string?) -> string throws TerminalCliError {
+    let specification = load_specification(specification_file);
+    bombadil.specification.bundler.bundle(".", specification.module_specifier) catch (e) {
+        let se: bombadil.specification.result.SpecificationError =>
+            throw TerminalCliError.new(`bundle failed: ${se.to_string()}`),
+    }
+}
+
 /// Loads a user-provided specification, or uses the default terminal specification.
 function load_specification(
     specification_file: string?,
@@ -400,12 +409,10 @@ function _run_test(matches: clap.ArgMatches) -> int throws TerminalCliError {
     } else {
         bombadil_terminal.TerminalTestModeRandomWalk {}
     };
-    let specification = load_specification(program.specification_file);
-    let driver = bombadil_terminal.driver.TerminalDriver.new(
-        specification,
-        program_options,
-    ) catch (e) {
-        let de: bombadil.driver.DriverError => throw TerminalCliError.new(de.to_string()),
+    let specification_bundle = bundle_specification(program.specification_file);
+    let driver = bombadil_terminal.driver.TerminalDriver {
+        specification_bundle: specification_bundle,
+        program_options: program_options,
     };
 
     let test_start = baml.time.Instant.now();
@@ -424,9 +431,14 @@ function _run_test(matches: clap.ArgMatches) -> int throws TerminalCliError {
         states_seen: 0,
         quiet: false,
     };
-    let (let session, let verifier) = driver.new_session(
-        bombadil.driver.RunId.default(),
-    ) catch (e) {
+    let verifier = bombadil.specification.verifier
+        .new_verifier<bombadil_terminal.state.TerminalActionTemplate>(
+            driver.specification_bundle,
+        ) catch (e) {
+            let se: bombadil.specification.result.SpecificationError =>
+                throw TerminalCliError.new(se.to_string()),
+        };
+    let session = driver.new_session(bombadil.driver.RunId.default()) catch (e) {
         let de: bombadil.driver.DriverError => throw TerminalCliError.new(de.to_string()),
     };
     let trace_writer = bombadil_terminal.trace.TerminalTraceWriter.initialize(
@@ -555,7 +567,7 @@ function _run_fuzz(matches: clap.ArgMatches) -> int throws TerminalCliError {
     } else {
         null
     };
-    let specification = load_specification(program.specification_file);
+    let specification_bundle = bundle_specification(program.specification_file);
     let output_path = root.output_path.resolve_output_path(
         matches.get_one("output_path"),
     ) catch (e) {
@@ -571,11 +583,9 @@ function _run_fuzz(matches: clap.ArgMatches) -> int throws TerminalCliError {
         root_path: output_path,
         overwrite: output_path_overwrite,
     };
-    let driver = bombadil_terminal.driver.TerminalDriver.new(
-        specification,
-        program_options,
-    ) catch (e) {
-        let de: bombadil.driver.DriverError => throw TerminalCliError.new(de.to_string()),
+    let driver = bombadil_terminal.driver.TerminalDriver {
+        specification_bundle: specification_bundle,
+        program_options: program_options,
     };
     let templates_reg: bombadil.model.TemplateRegistry? =
         if let at: root.action_templates.ActionTemplates = action_templates {
@@ -599,6 +609,7 @@ function _run_fuzz(matches: clap.ArgMatches) -> int throws TerminalCliError {
             >(bombadil.fuzzer.FuzzOptions {
                 rng: root.browser.AntithesisRng {},
                 driver: driver,
+                specification_bundle: driver.specification_bundle,
                 strategy: () -> bombadil_terminal.TerminalStrategy throws never {
                     bombadil_terminal.TerminalStrategy {
                         rng: root.browser.AntithesisRng {},
@@ -658,11 +669,10 @@ function _run_shrink(matches: clap.ArgMatches) -> int throws TerminalCliError {
     ) catch (e) {
         let se: root.shrink.ShrinkCliError => throw TerminalCliError.new(se.to_string()),
     };
-    let driver = bombadil_terminal.driver.TerminalDriver.new(
-        load_specification(program.specification_file),
-        program_options,
-    ) catch (e) {
-        let de: bombadil.driver.DriverError => throw TerminalCliError.new(de.to_string()),
+    let specification_bundle = bundle_specification(program.specification_file);
+    let driver = bombadil_terminal.driver.TerminalDriver {
+        specification_bundle: specification_bundle,
+        program_options: program_options,
     };
     let internal_actions: bombadil.model.Recorded<bombadil_terminal.state.TerminalAction>[] = options.trace.actions
         .map((rec) -> {
@@ -686,6 +696,7 @@ function _run_shrink(matches: clap.ArgMatches) -> int throws TerminalCliError {
             bombadil_terminal.trace.TerminalTraceWriter,
         >(bombadil.shrink.ShrinkOptions {
             driver: driver,
+            specification_bundle: driver.specification_bundle,
             strategy: () -> bombadil_terminal.TerminalStrategy throws never {
                 bombadil_terminal.TerminalStrategy {
                     rng: root.browser.AntithesisRng {},

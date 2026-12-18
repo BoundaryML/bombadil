@@ -86,6 +86,27 @@ class _ShrinkFakeTemplate {
             self.action.code == other.action.code && self.twin == other.twin
         }
     }
+
+    implements root.driver.FromGeneratedAction {
+        function from_generated(value: baml.json.json) -> Self throws root.driver.DriverError {
+            let obj = match (value) {
+                let m: map<string, baml.json.json> => m,
+                _ => throw root.driver.DriverError.new("expected object for _ShrinkFakeTemplate"),
+            };
+            let code = match (obj.get("action")) {
+                let n: int => n,
+                _ => throw root.driver.DriverError.new("expected integer `action`"),
+            };
+            let twin = match (obj.get("twin")) {
+                let b: bool => b,
+                _ => throw root.driver.DriverError.new("expected bool `twin`"),
+            };
+            _ShrinkFakeTemplate {
+                action: _ShrinkFakeAction { code: code },
+                twin: twin,
+            }
+        }
+    }
 }
 
 class _ShrinkFakeState {
@@ -179,65 +200,22 @@ function _seed_rng(seed: int, run_id: int) -> baml.random.Xoshiro256PlusPlus {
     }
 }
 
-/// Pure-BAML verifier mirroring `always(() => !bug.current)` and all 16 twin templates.
-class _ShrinkFakeVerifier {
-    function _all_templates() -> root.tree.Tree<_ShrinkFakeTemplate> {
-        let branches: (root.tree.Weight, root.tree.Tree<_ShrinkFakeTemplate>)[] = [];
-        let code = 0;
-        while (code < _ALPHABET_SIZE) {
-            branches.push(
-                (
-                    1,
-                    root.tree.Tree.leaf(_ShrinkFakeTemplate {
-                        action: _ShrinkFakeAction { code: code },
-                        twin: false,
-                    }),
-                ),
-            );
-            branches.push(
-                (
-                    1,
-                    root.tree.Tree.leaf(_ShrinkFakeTemplate {
-                        action: _ShrinkFakeAction { code: code },
-                        twin: true,
-                    }),
-                ),
-            );
-            code += 1;
-        }
-        root.tree.Tree.branch(branches)
-    }
+function _fake_bundle_code() -> string throws never {
+    root.specification.bundler.bundle_source(`
+        import { actions, always, extract } from "@antithesishq/bombadil";
 
-    implements root.driver.StepVerifier<_ShrinkFakeTemplate> {
-        function step(
-            self,
-            snapshots: bombadil_schema.Snapshot[],
-            time: bombadil_schema.Time,
-        ) -> root.driver.StepResult<_ShrinkFakeTemplate> {
-            let is_bug = match (snapshots.at(0)?.value) {
-                let b: bool => b,
-                _ => false,
-            };
-            let viol: bombadil_schema.Violation? = if (is_bug) {
-                bombadil_schema.ViolationFalse {
-                    time: time,
-                    condition: "!bug.current",
-                    snapshots: snapshots,
-                }
-            } else {
-                null
-            };
-            root.driver.StepResult {
-                properties: [
-                    root.driver.PropertyEval {
-                        name: _PROPERTY_NAME,
-                        violation: viol,
-                    },
-                ],
-                actions: _ShrinkFakeVerifier._all_templates(),
-                all_definite: false,
+        const bug = extract((state) => state.bug);
+        export const no_bug = always(() => !bug.current);
+        export const all = actions(() => {
+            const out = [];
+            for (let code = 0; code < ${_ALPHABET_SIZE}; code++) {
+                out.push({ action: code, twin: false });
+                out.push({ action: code, twin: true });
             }
-        }
+            return out;
+        });
+    `) catch (e) {
+        let se: root.specification.result.SpecificationError => baml.sys.panic(se.to_string()),
     }
 }
 
@@ -312,24 +290,15 @@ class _ShrinkFakeDriver {
         type Session = _ShrinkFakeSession;
         type ActionTemplate = _ShrinkFakeTemplate;
 
-        function new_session(
-            self,
-            run_id: root.driver.RunId,
-        ) -> (
-            _ShrinkFakeSession,
-            root.driver.StepVerifier<_ShrinkFakeTemplate>,
-        ) {
+        function new_session(self, run_id: root.driver.RunId) -> _ShrinkFakeSession {
             let state = _ShrinkFakeState.empty();
-            (
-                _ShrinkFakeSession {
-                    triggers: self.triggers,
-                    drop_probability: _drop_probability(self.flakiness),
-                    rng: _seed_rng(self.seed, run_id.value),
-                    state: state,
-                    pending: state.clone_state(),
-                },
-                _ShrinkFakeVerifier {},
-            )
+            _ShrinkFakeSession {
+                triggers: self.triggers,
+                drop_probability: _drop_probability(self.flakiness),
+                rng: _seed_rng(self.seed, run_id.value),
+                state: state,
+                pending: state.clone_state(),
+            }
         }
     }
 }
@@ -505,6 +474,7 @@ function _shrink_with_writer(
             flakiness: _FlakyDeterministic {},
             seed: 0,
         },
+        specification_bundle: _fake_bundle_code(),
         strategy: () -> _ShrinkFakeStrategy {
             _ShrinkFakeStrategy {
                 steps_max: steps_max,
@@ -535,6 +505,7 @@ class _AttemptDirs {
 
 testset "shrink_fake_tests" {
     test "shrinks_to_failing_sequence" {
+        let bundle = _fake_bundle_code();
         hegel_test.hegel(
             (tc) -> {
                 let raw_triggers = tc.draw(
@@ -600,6 +571,7 @@ testset "shrink_fake_tests" {
                         flakiness: flakiness,
                         seed: seed,
                     },
+                    specification_bundle: bundle,
                     strategy: () -> _ShrinkFakeStrategy {
                         _ShrinkFakeStrategy {
                             steps_max: steps_max,

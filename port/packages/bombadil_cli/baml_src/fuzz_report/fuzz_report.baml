@@ -28,6 +28,10 @@ function render(
     let errored_count = _runs_errored_count(result);
     parts.push(_render_heading(result, run_ids, errored_count));
 
+    for (let setup_err in result.setup_errors) {
+        parts.push(`\nSession initialization failed: ${setup_err}\n`);
+    }
+
     for (let panic_msg in result.worker_panics) {
         parts.push(`\nA fuzz worker panicked: ${panic_msg}\n`);
     }
@@ -64,6 +68,11 @@ function exit_code(result: bombadil.fuzzer.FuzzResult) -> int throws FuzzExitErr
             message: `${result.worker_panics.length()} fuzz worker(s) panicked`,
         };
     }
+    if (result.setup_errors.length() > 0) {
+        throw FuzzExitError {
+            message: `${result.setup_errors.length()} fuzz worker(s) failed to initialize`,
+        };
+    }
     let errored_count = _runs_errored_count(result);
     if (errored_count > 0) {
         throw FuzzExitError {
@@ -84,7 +93,11 @@ function _render_heading(
         `${result.runs_count} runs`
     };
     let findings = if (run_ids.length() == 0) {
-        ` with no violations in ${runs}`
+        if (result.run_errors.length() > 0 || result.setup_errors.length() > 0) {
+            ` with errors and no violations reported in ${runs}`
+        } else {
+            ` with no violations in ${runs}`
+        }
     } else {
         `, finding violations in ${run_ids.length()} of ${runs}`
     };
@@ -95,8 +108,13 @@ function _render_heading(
             `Fuzzing was interrupted by SIGINT${findings}!`,
         bombadil.fuzzer.FuzzExitReason.WorkersPanicked =>
             `Fuzzing stopped as all workers panicked${findings}!`,
+        bombadil.fuzzer.FuzzExitReason.WorkersFailedSetup =>
+            `Fuzzing stopped as all workers failed to initialize${findings}!`,
     };
-    let is_bad = run_ids.length() > 0 || result.worker_panics.length() > 0 || errored_count > 0;
+    let is_bad = run_ids.length() > 0
+        || result.setup_errors.length() > 0
+        || result.worker_panics.length() > 0
+        || errored_count > 0;
     let heading = bombadil.styled.red(bombadil.styled.bold(text)).when(is_bad);
     `\n${heading}\n`
 }
@@ -246,13 +264,16 @@ function _results_gen() -> hegel_test.Generator<bombadil.fuzzer.FuzzResult> thro
             bombadil.fuzzer.FuzzExitReason.Interrupted,
             bombadil.fuzzer.FuzzExitReason.ExitOnViolation,
             bombadil.fuzzer.FuzzExitReason.WorkersPanicked,
+            bombadil.fuzzer.FuzzExitReason.WorkersFailedSetup,
         ]));
+        let setup_errors = tc.draw(hegel_test.lists(hegel_test.text(max_len = 8), 0, 2));
         let worker_panics = tc.draw(hegel_test.lists(hegel_test.text(max_len = 8), 0, 2));
         bombadil.fuzzer.FuzzResult {
             exit_reason: exit_reason,
             runs_count: runs_count,
             property_violation_run_ids: prop_viols,
             run_errors: run_errors,
+            setup_errors: setup_errors,
             worker_panics: worker_panics,
         }
     })
@@ -312,6 +333,9 @@ testset "fuzz_report" {
                 for (let panic_msg in result.worker_panics) {
                     assert.is_true(rendered.includes(panic_msg));
                 }
+                for (let setup_err in result.setup_errors) {
+                    assert.is_true(rendered.includes(setup_err));
+                }
 
                 let run_ids = result.violation_run_ids();
                 if (run_ids.length() == 0) {
@@ -344,6 +368,7 @@ testset "fuzz_report" {
             runs_count: 3,
             property_violation_run_ids: {},
             run_errors: {},
+            setup_errors: [],
             worker_panics: [],
         };
         assert.equal(exit_code(clean), 0);
@@ -353,6 +378,7 @@ testset "fuzz_report" {
             runs_count: 3,
             property_violation_run_ids: { "p": [bombadil.driver.RunId.new(1)] },
             run_errors: { "err": [bombadil.driver.RunId.new(0)] },
+            setup_errors: [],
             worker_panics: ["boom"],
         };
         assert.equal(exit_code(violated), 2);
@@ -362,6 +388,7 @@ testset "fuzz_report" {
             runs_count: 1,
             property_violation_run_ids: {},
             run_errors: {},
+            setup_errors: [],
             worker_panics: ["boom"],
         };
         let panic_err = {
@@ -372,6 +399,22 @@ testset "fuzz_report" {
         };
         assert.equal(panic_err, "1 fuzz worker(s) panicked");
 
+        let setup_failed = bombadil.fuzzer.FuzzResult {
+            exit_reason: bombadil.fuzzer.FuzzExitReason.WorkersFailedSetup,
+            runs_count: 0,
+            property_violation_run_ids: {},
+            run_errors: {},
+            setup_errors: ["driver exited"],
+            worker_panics: [],
+        };
+        let setup_err = {
+            exit_code(setup_failed);
+            ""
+        } catch (e) {
+            let fe: FuzzExitError => fe.to_string(),
+        };
+        assert.equal(setup_err, "1 fuzz worker(s) failed to initialize");
+
         let errored = bombadil.fuzzer.FuzzResult {
             exit_reason: bombadil.fuzzer.FuzzExitReason.TimeLimit,
             runs_count: 2,
@@ -379,6 +422,7 @@ testset "fuzz_report" {
             run_errors: {
                 "failed": [bombadil.driver.RunId.new(0), bombadil.driver.RunId.new(1)],
             },
+            setup_errors: [],
             worker_panics: [],
         };
         let run_err = {

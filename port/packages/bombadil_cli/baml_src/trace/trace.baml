@@ -220,7 +220,7 @@ function trace_command() -> clap.Command throws never {
                 .long("screenshots")
                 .value_name("DIRECTORY")
                 .help(
-                    "Write the screenshot of each state shown into this directory, as `<index>.<format>` (browser traces), or `<index>.bin` for a format other than png and jpeg. A file already there is left as it is if it holds the same screenshot, and refused otherwise",
+                    "Write the screenshot of each state shown into this directory, as `<index>.<format>` (browser or external traces), or `<index>.bin` for a format other than png and jpeg. A file already there is left as it is if it holds the same screenshot, and refused otherwise",
                 ),
         )
         .arg(
@@ -412,9 +412,12 @@ class _TraceStream {
     }
 }
 
-function _emit_trailing_error(args: TraceArgs, out: baml.io.Write, err_raw: uint8array) -> void
-    throws TraceCliError
-{
+function _emit_trailing_error(
+    args: TraceArgs,
+    out: baml.io.Write,
+    err_raw: uint8array,
+    external: bool,
+) -> void throws TraceCliError {
     let err_json = string.from_utf8(err_raw) catch (e) {
         baml.errors.InvalidArgument =>
             throw TraceCliError.new(`invalid error record in trace: ${e.message}`),
@@ -422,7 +425,7 @@ function _emit_trailing_error(args: TraceArgs, out: baml.io.Write, err_raw: uint
     if (args.json) {
         _write_line(out, escape_json_line(err_json));
     } else {
-        _write_error_record(out, err_json);
+        _write_error_record(out, err_json, external);
     }
 }
 
@@ -451,6 +454,7 @@ function show_into(args: TraceArgs, out: baml.io.Write, extracted_slot: Extracte
             throw TraceCliError.new(`failed to read ${trace_path}: ${te.to_string()}`),
     };
     _validate_trace_flags(args, show_screen, driver);
+    let external = driver is bombadil_trace.TraceDriverExternal;
 
     let extracted: Extracted? = if (args.screenshots != null) {
         let ex = Extracted.default();
@@ -491,12 +495,13 @@ function show_into(args: TraceArgs, out: baml.io.Write, extracted_slot: Extracte
             state,
             time,
             start_time,
+            external,
         );
     }
 
     if (stream.ended) {
         if let err_raw: uint8array = stream.error_bytes {
-            _emit_trailing_error(args, out, err_raw);
+            _emit_trailing_error(args, out, err_raw, external);
         }
     }
 
@@ -605,8 +610,9 @@ function _validate_trace_flags(
     if (show_screen && !(driver is bombadil_trace.TraceDriverTerminal)) {
         throw TraceCliError.new("--screen only applies to terminal traces");
     }
-    if (args.screenshots != null && !(driver is bombadil_trace.TraceDriverBrowser)) {
-        throw TraceCliError.new("--screenshots only applies to browser traces");
+    let external = driver is bombadil_trace.TraceDriverExternal;
+    if (args.screenshots != null && !(driver is bombadil_trace.TraceDriverBrowser) && !external) {
+        throw TraceCliError.new("--screenshots only applies to browser or external traces");
     }
     if (args.drop_excluded && !args.json) {
         throw TraceCliError.new("--drop-excluded only applies with --json");
@@ -623,6 +629,7 @@ function _emit_state(
     state: _RawState,
     time: bigint?,
     start_time: bigint?,
+    external: bool,
 ) -> void throws TraceCliError {
     let screen: string[]? = if (show_screen) {
         if let snapshot: uint8array = state.payload {
@@ -641,7 +648,7 @@ function _emit_state(
 
     let screenshot: Screenshot? = if let dir: string = args.screenshots {
         if let ex: Extracted = extracted {
-            extract_screenshot(trace_path, opened, dir, state, ex)
+            extract_screenshot(trace_path, opened, dir, state, ex, external)
         } else {
             null
         }
@@ -653,7 +660,7 @@ function _emit_state(
         let line = _format_json_state_line(args, show_screen, state, screen, screenshot);
         _write_line(out, escape_json_line(line));
     } else {
-        _write_text_state(out, state, time, start_time);
+        _write_text_state(out, state, time, start_time, external);
         if let lines: string[] = screen {
             for (let line in lines) {
                 _write_line(out, `       | ${line}`);
@@ -711,14 +718,16 @@ function _write_text_state(
     state: _RawState,
     time: bigint?,
     start_time: bigint?,
+    external: bool,
 ) -> void throws TraceCliError {
     let elapsed = _format_elapsed(time, start_time);
     let metadata = read_metadata(state.metadata_raw);
     let action = match (metadata) {
         null => `(unexpected metadata) ${printable(state.metadata_raw)}`,
         let parsed: ParsedMetadata => match (parsed.action_raw) {
-            null => "(initial state)",
-            let raw_act: string => describe_action(raw_act),
+            let raw_act: string if raw_act.trim() != "null" || (external && state.index > 0) =>
+                describe_action(raw_act),
+            _ => "(initial state)",
         },
     };
     let idx_col = _pad_right(`${state.index}`, 5);
@@ -743,7 +752,9 @@ function _write_text_state(
     }
 }
 
-function _write_error_record(out: baml.io.Write, json: string) -> void throws TraceCliError {
+function _write_error_record(out: baml.io.Write, json: string, external: bool) -> void
+    throws TraceCliError
+{
     let members = parse_json_object_members(json);
     let parsed_err = if let ms: JsonMember[] = members {
         _parse_error_record_members(ms)
@@ -753,31 +764,30 @@ function _write_error_record(out: baml.io.Write, json: string) -> void throws Tr
     match (parsed_err) {
         null => _write_line(out, `(unexpected error record) ${printable(json)}`),
         let rec: _ParsedErrorRecord => match (rec.action_raw) {
-            let act: string => _write_line(
+            let act: string if act.trim() != "null" || (external && rec.has_action_template_key) => _write_line(
                 out,
                 `end                ${describe_action(act)}: no state followed, ${printable(rec.error_text)}`,
             ),
-            null => _write_line(out, `end                ${printable(rec.error_text)}`),
+            _ => _write_line(out, `end                ${printable(rec.error_text)}`),
         },
     }
 }
 
 class _ParsedErrorRecord {
     action_raw: string?,
+    has_action_template_key: bool,
     error_text: string,
 }
 
 function _parse_error_record_members(members: JsonMember[]) -> _ParsedErrorRecord? throws never {
     let action_raw: string? = null;
+    let has_action_template_key = false;
     let error_raw: string? = null;
     for (let m in members) {
         if (m.name == "action") {
-            let trimmed = m.raw_value.trim();
-            action_raw = if (trimmed == "null") {
-                null
-            } else {
-                m.raw_value
-            };
+            action_raw = m.raw_value;
+        } else if (m.name == "action_template_key") {
+            has_action_template_key = m.raw_value.trim() != "null";
         } else if (m.name == "error") {
             error_raw = m.raw_value;
         }
@@ -791,8 +801,24 @@ function _parse_error_record_members(members: JsonMember[]) -> _ParsedErrorRecor
     };
     _ParsedErrorRecord {
         action_raw: action_raw,
+        has_action_template_key: has_action_template_key,
         error_text: step_err.to_string(),
     }
+}
+
+function _bytes_start_with(bytes: uint8array, prefix: uint8array) -> bool throws never {
+    let plen = prefix.length();
+    if (bytes.length() < plen) {
+        return false;
+    }
+    let i = 0;
+    while (i < plen) {
+        if (bytes[i] != prefix[i]) {
+            return false;
+        }
+        i += 1;
+    }
+    true
 }
 
 function extract_screenshot(
@@ -801,9 +827,24 @@ function extract_screenshot(
     directory: string,
     state: _RawState,
     extracted: Extracted,
+    external: bool,
 ) -> Screenshot throws TraceCliError {
     let location = state.payload_location ?? return ScreenshotMissing {};
-    let format = read_browser_state(state.metadata_raw).screenshot;
+    let screenshot = bombadil_trace.read_payload_from(trace_file, location) catch (e) {
+        let te: bombadil_trace.TraceError =>
+            throw TraceCliError.new(`failed to read ${trace_path}: ${te.to_string()}`),
+    };
+    let format: string? = if (external) {
+        if (_bytes_start_with(screenshot, b"\x89PNG\r\n\x1a\n")) {
+            "png"
+        } else if (_bytes_start_with(screenshot, b"\xff\xd8\xff")) {
+            "jpeg"
+        } else {
+            null
+        }
+    } else {
+        read_browser_state(state.metadata_raw).screenshot
+    };
     let format_info: (string, UnknownFormat?) = match (format) {
         let fmt: string if root.browser_trace.screenshot_media_type(fmt) != null => (fmt, null),
         let fmt: string => ("bin", UnknownFormatNamed { format: fmt }),
@@ -811,10 +852,6 @@ function extract_screenshot(
     };
     let (let extension, let unknown_format) = format_info;
 
-    let screenshot = bombadil_trace.read_payload_from(trace_file, location) catch (e) {
-        let te: bombadil_trace.TraceError =>
-            throw TraceCliError.new(`failed to read ${trace_path}: ${te.to_string()}`),
-    };
     baml.fs.mkdir(directory, baml.fs.MkdirOptions { recursive: true }) catch (e) {
         let io: baml.errors.Io =>
             throw TraceCliError.new(`failed to create ${directory}: ${io.message}`),

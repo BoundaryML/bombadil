@@ -1,6 +1,9 @@
 [package]
 name = "bombadil_schema"
 
+[dependencies]
+hegel_test = { workspace = true }
+
 # [scripts]
 # dev = "-f main"
 

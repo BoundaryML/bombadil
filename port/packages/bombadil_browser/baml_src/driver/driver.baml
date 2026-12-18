@@ -15,7 +15,7 @@ class DebuggerOptionsManaged {
 /// How `BrowserDriver` obtains a Chrome / Chromium instance for each session.
 type DebuggerOptions = DebuggerOptionsExternal | DebuggerOptionsManaged;
 
-/// Spawns `BrowserSession` instances and spec verifiers for fuzz/test runs.
+/// Spawns `BrowserSession` instances for fuzz/test runs.
 class BrowserDriver {
     origin: baml.url.Url,
     browser_options: root.browser_options.BrowserOptions,
@@ -28,20 +28,9 @@ class BrowserDriver {
         type Session = BrowserSession;
         type ActionTemplate = root.browser.actions.BrowserActionTemplate;
 
-        function new_session(
-            self,
-            run_id: bombadil.driver.RunId,
-        ) -> (
-            BrowserSession,
-            bombadil.driver.StepVerifier<root.browser.actions.BrowserActionTemplate>,
-        ) throws bombadil.driver.DriverError {
-            let verifier = bombadil.specification.verifier
-                .new_verifier<root.browser.actions.BrowserActionTemplate>(
-                    self.specification_bundle,
-                ) catch (e) {
-                    bombadil.specification.result.SpecificationError => throw e.to_driver_error(),
-                };
-
+        function new_session(self, run_id: bombadil.driver.RunId) -> BrowserSession
+            throws bombadil.driver.DriverError
+        {
             let coverage: BrowserSessionCoverage? = if (
                 self.browser_options.instrumentation
                     == root.instrumentation.InstrumentationConfig.none()
@@ -96,15 +85,12 @@ class BrowserDriver {
                 },
             };
 
-            (
-                BrowserSession {
-                    _chromium: chromium,
-                    coverage: coverage,
-                    browser: browser,
-                    specification_bundle: self.specification_bundle,
-                },
-                verifier,
-            )
+            BrowserSession {
+                _chromium: chromium,
+                coverage: coverage,
+                browser: browser,
+                specification_bundle: self.specification_bundle,
+            }
         }
     }
 }

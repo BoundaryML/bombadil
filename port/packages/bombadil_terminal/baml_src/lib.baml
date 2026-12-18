@@ -3,7 +3,6 @@
 //
 // Sub-namespaces:
 // - `root.driver`            — `TerminalDriver`, `TerminalSession`, `TerminalProgramOptions`, Ghostty conversions
-// - `root.extractors`        — `Extractors` (Boa JS extractor execution against `TerminalState`)
 // - `root.js`                — JS action decoding and terminal state JSON serialization
 // - `root.pty`               — `PtyProcess`, `PtyOutput`, `ReadResult`
 // - `root.state`             — `TerminalAction`, `TerminalActionTemplate`, `TerminalState`, `TerminalViewport`
@@ -31,8 +30,6 @@ type TerminalOutputWriter = root.trace.TerminalOutputWriter;
 type TerminalTraceWriter = root.trace.TerminalTraceWriter;
 
 type TerminalTraceError = root.trace.TerminalTraceError;
-
-type Extractors = root.extractors.Extractors;
 
 type PtyProcess = root.pty.PtyProcess;
 

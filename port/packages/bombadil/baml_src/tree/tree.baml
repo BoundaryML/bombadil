@@ -273,11 +273,17 @@ function from_json<T>(j: baml.json.json) -> Tree<T> throws baml.json.DecodeError
         let m: map<string, baml.json.json> => m,
         _ => throw _decode_error("expected a tree with either `value` or `branches`"),
     };
-    let has_value = obj.has("value") && obj["value"] != null;
+    // A present `value: null` is a leaf, not a missing field.
+    let has_value = obj.has("value");
+    let has_branches = obj.has("branches") && obj["branches"] != null;
+    if (has_value && has_branches) {
+        throw _decode_error(
+            "expected a tree with either `value` or `branches`, not both",
+        );
+    }
     if (has_value) {
         return Tree.leaf<T>(baml.json.to<T>(obj["value"]));
     }
-    let has_branches = obj.has("branches") && obj["branches"] != null;
     if (has_branches) {
         let items = match (obj["branches"]) {
             let arr: baml.json.json[] => arr,
@@ -535,6 +541,24 @@ testset "tree" {
             cases = 40,
         );
         assert.is_true(true)
+    }
+
+    test "null_leaf_is_a_value_and_missing_leaf_is_rejected" {
+        let raw = baml.json.parse(`{"branches":[[1,{"value":null}]]}`);
+        let tree = from_json<baml.json.json>(raw);
+        let null_val: baml.json.json = null;
+        assert.equal(
+            tree,
+            Tree.branch([(1, Tree.leaf<baml.json.json>(null_val))]),
+        );
+
+        let empty_rejected = {
+            from_json<baml.json.json>(baml.json.parse(`{}`));
+            false
+        } catch (e) {
+            baml.json.DecodeError => true,
+        };
+        assert.is_true(empty_rejected)
     }
 
     test "json_with_invalid_weight_is_rejected" {

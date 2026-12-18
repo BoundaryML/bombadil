@@ -19,18 +19,22 @@ class TraceDriverBrowser {
     }
 }
 
-/// A driver code this version of bombadil doesn't know (code 0xFFFF is
-/// reserved for external drivers).
+/// An external driver (code 0xFFFF).
+class TraceDriverExternal {
+    implements baml.ToString {
+        function to_string(self) -> string {
+            "external"
+        }
+    }
+}
+
+/// A code this version of bombadil doesn't know.
 class TraceDriverUnknown {
     code: int,
 
     implements baml.ToString {
         function to_string(self) -> string {
-            if (self.code == 0xFFFF) {
-                "external"
-            } else {
-                `unknown (${self.code})`
-            }
+            `unknown (${self.code})`
         }
     }
 }
@@ -42,14 +46,20 @@ class TraceDriverUnknown {
 /// |        0 | reserved, never written                        |
 /// |        1 | terminal                                       |
 /// |        2 | browser                                        |
-/// | `0xFFFF` | reserved for drivers outside bombadil          |
-type TraceDriver = TraceDriverTerminal | TraceDriverBrowser | TraceDriverUnknown;
+/// | `0xFFFF` | external                                       |
+///
+/// Codes are never reused, even after a driver is removed.
+type TraceDriver = TraceDriverTerminal
+    | TraceDriverBrowser
+    | TraceDriverExternal
+    | TraceDriverUnknown;
 
 /// Returns the wire `u16` code for `driver`.
 function driver_to_code(driver: TraceDriver) -> int throws never {
     match (driver) {
         TraceDriverTerminal => 1,
         TraceDriverBrowser => 2,
+        TraceDriverExternal => 0xFFFF,
         let u: TraceDriverUnknown => u.code,
     }
 }
@@ -59,6 +69,7 @@ function driver_from_code(code: int) -> TraceDriver throws never {
     match (code) {
         1 => TraceDriverTerminal {},
         2 => TraceDriverBrowser {},
+        0xFFFF => TraceDriverExternal {},
         _ => TraceDriverUnknown { code: code },
     }
 }
@@ -206,7 +217,8 @@ testset "envelope" {
         let drivers: TraceDriver[] = [
             TraceDriverTerminal {},
             TraceDriverBrowser {},
-            TraceDriverUnknown { code: 0xFFFF },
+            TraceDriverExternal {},
+            TraceDriverUnknown { code: 0x1234 },
         ];
         for (let driver in drivers) {
             let buf = root.ByteBuffer.new();
@@ -218,14 +230,17 @@ testset "envelope" {
         // Also verify ToString formatting matches Rust Display.
         assert.equal(`${TraceDriverTerminal {}}`, "terminal");
         assert.equal(`${TraceDriverBrowser {}}`, "browser");
-        assert.equal(`${TraceDriverUnknown { code: 0xFFFF }}`, "external");
-        assert.equal(`${TraceDriverUnknown { code: 42 }}`, "unknown (42)")
+        assert.equal(`${TraceDriverExternal {}}`, "external");
+        assert.equal(`${TraceDriverUnknown { code: 42 }}`, "unknown (42)");
+        assert.equal(`${TraceDriverUnknown { code: 0xFFFF }}`, "unknown (65535)")
     }
 
     test "envelope_refuses_reserved_and_aliased_driver_codes" {
         let bad: TraceDriver[] = [
             TraceDriverUnknown { code: 0 },
             TraceDriverUnknown { code: 1 },
+            TraceDriverUnknown { code: 2 },
+            TraceDriverUnknown { code: 0xFFFF },
         ];
         for (let driver in bad) {
             let failed = {
@@ -353,10 +368,11 @@ testset "envelope" {
     test "driver_code_validates_bounds_and_aliases" {
         assert.equal(driver_code(TraceDriverTerminal {}), 1);
         assert.equal(driver_code(TraceDriverBrowser {}), 2);
+        assert.equal(driver_code(TraceDriverExternal {}), 0xFFFF);
         assert.equal(driver_code(TraceDriverUnknown { code: 3 }), 3);
-        assert.equal(driver_code(TraceDriverUnknown { code: 0xFFFF }), 0xFFFF);
+        assert.equal(driver_code(TraceDriverUnknown { code: 0x1234 }), 0x1234);
 
-        for (let bad in [-1, 0, 1, 2, 0x10000]) {
+        for (let bad in [-1, 0, 1, 2, 0xFFFF, 0x10000]) {
             let failed = {
                 driver_code(TraceDriverUnknown { code: bad });
                 false

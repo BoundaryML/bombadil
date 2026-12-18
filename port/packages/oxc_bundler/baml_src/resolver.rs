@@ -7,6 +7,7 @@ use std::{
 use include_dir::{Dir, include_dir};
 use oxc_resolver::{ResolveError, ResolveOptions};
 
+// Embedded @antithesishq/bombadil stdlib (index, actions, browser, terminal, external).
 static SPEC_STDLIB_DIR: Dir = include_dir!("$CARGO_MANIFEST_DIR/spec_stdlib");
 
 #[derive(Debug)]
