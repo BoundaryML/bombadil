@@ -1,0 +1,15 @@
+[package]
+name = "zstd_codec"
+version = "0.8.1"
+edition = "2024"
+publish = false
+
+[lib]
+path = "baml_src/lib.rs"
+
+[dependencies]
+baml_zstd_codec = { workspace = true }
+zstd = { workspace = true }
+
+[lints]
+workspace = true

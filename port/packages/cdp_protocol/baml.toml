@@ -1,0 +1,6 @@
+[package]
+name = "cdp_protocol"
+
+[dependencies]
+cdp_types = { workspace = true }
+cdp_pdl = { workspace = true }

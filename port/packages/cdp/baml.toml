@@ -1,0 +1,6 @@
+[package]
+name = "cdp"
+
+[dependencies]
+cdp_types = { workspace = true }
+stdx = { workspace = true }

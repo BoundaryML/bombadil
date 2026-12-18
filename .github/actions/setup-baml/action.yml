@@ -1,0 +1,93 @@
+name: Setup BAML Canary Toolchain
+description: >
+  Install the prebuilt BAML canary toolchain (CLI + native runtime/stdlib
+  archives + wasm32 archives + Rust SDK), Rust 1.100.1, optional Zig 0.17.1,
+  and optional Cargo cache for port/.
+
+inputs:
+  scope:
+    description: Cache scope name (unique per job so parallel jobs don't collide)
+    required: true
+  release-tag:
+    description: GitHub release tag hosting the canary toolchain tarballs
+    required: false
+    default: baml-canary-4e873d574e
+  with-rust:
+    description: Install Rust 1.100.1 toolchain
+    required: false
+    default: "true"
+  with-zig:
+    description: Install Zig 0.17.1 (needed for pty_ghostty / libghostty-vt)
+    required: false
+    default: "true"
+  use-cache:
+    description: Restore/save Cargo + .baml/rust/target cache
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve target triple
+      id: target
+      shell: bash
+      run: |
+        set -euo pipefail
+        case "${{ runner.os }}:${{ runner.arch }}" in
+          Linux:X64)   triple="x86_64-unknown-linux-gnu" ;;
+          Linux:ARM64) triple="aarch64-unknown-linux-gnu" ;;
+          macOS:ARM64) triple="aarch64-apple-darwin" ;;
+          *) echo "Unsupported runner ${{ runner.os }}:${{ runner.arch }}" >&2; exit 1 ;;
+        esac
+        echo "triple=$triple" >> "$GITHUB_OUTPUT"
+
+    - name: Download & install prebuilt BAML canary toolchain
+      shell: bash
+      env:
+        TARGET: ${{ steps.target.outputs.triple }}
+        TAG: ${{ inputs.release-tag }}
+      run: |
+        set -euo pipefail
+        dest="$RUNNER_TEMP/baml-toolchain"
+        mkdir -p "$dest"
+        url="https://github.com/BoundaryML/bombadil/releases/download/${TAG}/${TAG}-${TARGET}.tar.gz"
+        echo "Downloading $url"
+        curl -fsSL --retry 3 --retry-delay 2 "$url" | tar -xz -C "$dest"
+        echo "$dest/bin" >> "$GITHUB_PATH"
+        echo "BAML_TOOLCHAIN_DIR=$dest" >> "$GITHUB_ENV"
+        echo "BAML_TELEMETRY=off" >> "$GITHUB_ENV"
+        "$dest/bin/baml" --version
+
+    - name: Install Rust 1.100.1
+      if: inputs.with-rust == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v rustup >/dev/null 2>&1; then
+          curl -fsSL https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+        fi
+        rustup toolchain install 1.100.1 --profile minimal --component rustfmt
+        rustup default 1.100.1
+        rustc -vV
+
+    - name: Setup Zig 0.17.1
+      if: inputs.with-zig == 'true'
+      uses: mlugg/setup-zig@v2
+      with:
+        version: 0.17.1
+
+    - name: Cache Cargo registry and .baml/rust/target
+      if: inputs.use-cache == 'true'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          port/.baml/rust/target
+        key: baml-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.scope }}-${{ hashFiles('port/Cargo.lock', 'port/Cargo.toml', 'port/packages/**/*.rs', 'port/packages/**/Cargo.toml', 'port/apps/**/*.rs', 'port/apps/**/Cargo.toml') }}
+        restore-keys: |
+          baml-v2-${{ runner.os }}-${{ runner.arch }}-${{ inputs.scope }}-
+          baml-v2-${{ runner.os }}-${{ runner.arch }}-

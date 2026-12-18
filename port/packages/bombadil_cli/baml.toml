@@ -1,0 +1,17 @@
+[package]
+name = "bombadil_cli"
+
+[dependencies]
+antithesis_fuzzer = { workspace = true }
+bombadil = { workspace = true }
+bombadil_browser = { workspace = true }
+bombadil_browser_keys = { workspace = true }
+bombadil_inspect = { workspace = true }
+bombadil_ltl = { workspace = true }
+bombadil_schema = { workspace = true }
+bombadil_terminal = { workspace = true }
+bombadil_trace = { workspace = true }
+clap = { workspace = true }
+hegel_test = { workspace = true }
+pty_ghostty = { workspace = true }
+stdx = { workspace = true }

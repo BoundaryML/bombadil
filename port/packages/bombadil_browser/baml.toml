@@ -1,0 +1,17 @@
+[package]
+name = "bombadil_browser"
+
+[dependencies]
+antithesis_fuzzer = { workspace = true }
+boa_js = { workspace = true }
+bombadil = { workspace = true }
+bombadil_browser_keys = { workspace = true }
+bombadil_ltl = { workspace = true }
+bombadil_schema = { workspace = true }
+bombadil_trace = { workspace = true }
+cdp = { workspace = true }
+cdp_protocol = { workspace = true }
+cdp_types = { workspace = true }
+hegel_test = { workspace = true }
+oxc_instrument = { workspace = true }
+stdx = { workspace = true }
