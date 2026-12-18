@@ -1,0 +1,121 @@
+name: Setup BAML Canary Toolchain
+description: >
+  Install the prebuilt BAML canary toolchain (CLI + native runtime/stdlib
+  archives + wasm32 archives + Rust SDK). Automatically detects whether the
+  BAML project uses Rust FFI (or Zig) and only installs Rust/Zig and restores
+  a shared Cargo + .baml/rust/target cache when needed.
+
+inputs:
+  project:
+    description: BAML project / workspace directory
+    required: false
+    default: port
+  release-tag:
+    description: GitHub release tag hosting the canary toolchain tarballs
+    required: false
+    default: baml-canary-4e873d574e
+  rust:
+    description: Install Rust 1.100.1 toolchain (auto | true | false)
+    required: false
+    default: auto
+  zig:
+    description: Install Zig 0.17.1 (auto | true | false)
+    required: false
+    default: auto
+  use-cache:
+    description: Restore/save shared Cargo + .baml/rust/target cache when Rust is used
+    required: false
+    default: "true"
+
+runs:
+  using: composite
+  steps:
+    - name: Resolve target triple and detect project toolchains
+      id: detect
+      shell: bash
+      env:
+        PROJECT: ${{ inputs.project }}
+        INPUT_RUST: ${{ inputs.rust }}
+        INPUT_ZIG: ${{ inputs.zig }}
+      run: |
+        set -euo pipefail
+        case "${{ runner.os }}:${{ runner.arch }}" in
+          Linux:X64)   triple="x86_64-unknown-linux-gnu" ;;
+          Linux:ARM64) triple="aarch64-unknown-linux-gnu" ;;
+          macOS:ARM64) triple="aarch64-apple-darwin" ;;
+          *) echo "Unsupported runner ${{ runner.os }}:${{ runner.arch }}" >&2; exit 1 ;;
+        esac
+
+        needs_rust="false"
+        if [ "$INPUT_RUST" = "true" ]; then
+          needs_rust="true"
+        elif [ "$INPUT_RUST" = "auto" ] && [ -d "$PROJECT" ]; then
+          if [ -f "$PROJECT/Cargo.toml" ] || [ -n "$(find "$PROJECT" -maxdepth 3 -name Cargo.toml -print -quit)" ]; then
+            needs_rust="true"
+          fi
+        fi
+
+        needs_zig="false"
+        if [ "$INPUT_ZIG" = "true" ]; then
+          needs_zig="true"
+        elif [ "$INPUT_ZIG" = "auto" ] && [ "$needs_rust" = "true" ] && [ -f "$PROJECT/Cargo.lock" ]; then
+          if grep -q 'libghostty-vt' "$PROJECT/Cargo.lock"; then
+            needs_zig="true"
+          fi
+        fi
+
+        echo "triple=$triple" >> "$GITHUB_OUTPUT"
+        echo "needs_rust=$needs_rust" >> "$GITHUB_OUTPUT"
+        echo "needs_zig=$needs_zig" >> "$GITHUB_OUTPUT"
+        echo "Detected triple=$triple needs_rust=$needs_rust needs_zig=$needs_zig"
+
+    - name: Download & install prebuilt BAML canary toolchain
+      shell: bash
+      env:
+        TARGET: ${{ steps.detect.outputs.triple }}
+        TAG: ${{ inputs.release-tag }}
+      run: |
+        set -euo pipefail
+        dest="$RUNNER_TEMP/baml-toolchain"
+        mkdir -p "$dest"
+        url="https://github.com/BoundaryML/bombadil/releases/download/${TAG}/${TAG}-${TARGET}.tar.gz"
+        echo "Downloading $url"
+        curl -fsSL --connect-timeout 30 --max-time 300 --retry 3 --retry-delay 2 "$url" | tar -xz -C "$dest"
+        echo "$dest/bin" >> "$GITHUB_PATH"
+        echo "BAML_TOOLCHAIN_DIR=$dest" >> "$GITHUB_ENV"
+        echo "BAML_TELEMETRY=off" >> "$GITHUB_ENV"
+        "$dest/bin/baml" --version
+
+    - name: Install Rust 1.100.1
+      if: steps.detect.outputs.needs_rust == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        if ! command -v rustup >/dev/null 2>&1; then
+          curl -fsSL --connect-timeout 30 --max-time 180 https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.cargo/bin:$PATH"
+        fi
+        rustup toolchain install 1.100.1 --profile minimal --component rustfmt
+        rustup default 1.100.1
+        rustc -vV
+
+    - name: Setup Zig 0.17.1
+      if: steps.detect.outputs.needs_zig == 'true'
+      uses: mlugg/setup-zig@v2
+      with:
+        version: 0.17.1
+
+    - name: Shared Cargo registry and .baml/rust/target cache
+      if: inputs.use-cache == 'true' && steps.detect.outputs.needs_rust == 'true'
+      uses: actions/cache@v4
+      with:
+        path: |
+          ~/.cargo/registry/index/
+          ~/.cargo/registry/cache/
+          ~/.cargo/git/db/
+          ${{ inputs.project }}/.baml/rust/target
+        key: baml-rust-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.release-tag }}-${{ hashFiles('port/Cargo.lock', 'port/Cargo.toml', 'port/packages/**/*.rs', 'port/packages/**/Cargo.toml', 'port/apps/**/*.rs', 'port/apps/**/Cargo.toml') }}
+        restore-keys: |
+          baml-rust-v1-${{ runner.os }}-${{ runner.arch }}-${{ inputs.release-tag }}-
+          baml-rust-v1-${{ runner.os }}-${{ runner.arch }}-

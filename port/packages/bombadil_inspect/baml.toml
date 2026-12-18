@@ -1,0 +1,6 @@
+[package]
+name = "bombadil_inspect"
+
+[dependencies]
+bombadil_schema = { workspace = true }
+bombadil_browser_keys = { workspace = true }

@@ -1,0 +1,28 @@
+# Bombadil BAML Workspace
+# Run `baml check --rust`, `baml test --native`, `baml fmt`, or `baml pack --native -p bombadil_cli main` from here.
+
+[dependencies]
+antithesis_fuzzer = { path = "packages/antithesis_fuzzer" }
+boa_js = { path = "packages/boa_js" }
+bombadil = { path = "packages/bombadil" }
+bombadil_browser = { path = "packages/bombadil_browser" }
+bombadil_browser_integration_tests = { path = "packages/bombadil_browser_integration_tests" }
+bombadil_browser_keys = { path = "packages/bombadil_browser_keys" }
+bombadil_cli = { path = "packages/bombadil_cli" }
+bombadil_inspect = { path = "packages/bombadil_inspect" }
+bombadil_ltl = { path = "packages/bombadil_ltl" }
+bombadil_schema = { path = "packages/bombadil_schema" }
+bombadil_terminal = { path = "packages/bombadil_terminal" }
+bombadil_trace = { path = "packages/bombadil_trace" }
+cdp = { path = "packages/cdp" }
+cdp_pdl = { path = "packages/cdp_pdl" }
+cdp_protocol = { path = "packages/cdp_protocol" }
+cdp_types = { path = "packages/cdp_types" }
+clap = { path = "packages/clap" }
+hegel_test = { path = "packages/hegel_test" }
+oxc_bundler = { path = "packages/oxc_bundler" }
+oxc_instrument = { path = "packages/oxc_instrument" }
+pty_ghostty = { path = "packages/pty_ghostty" }
+small_string = { path = "packages/small_string" }
+stdx = { path = "packages/stdx" }
+zstd_codec = { path = "packages/zstd_codec" }

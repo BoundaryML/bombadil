@@ -1,0 +1,408 @@
+name: CI (BAML Port)
+
+on:
+  pull_request:
+  push:
+    branches: [main, bench/base-36fe972]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  baml-check-fmt:
+    name: BAML Check (fmt)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-baml
+        with:
+          zig: "false"
+          use-cache: "false"
+      - name: Check BAML & Rust formatting
+        working-directory: port
+        run: baml fmt --check packages/ apps/
+
+  baml-check:
+    name: BAML Check (typecheck + Rust + native)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-baml
+      - name: Check all workspace packages (--rust --native)
+        working-directory: port
+        run: baml check --rust --native --workspace
+
+  baml-build:
+    name: BAML Build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-linux
+          - os: ubuntu-24.04-arm
+            target: aarch64-linux
+          - os: macos-15
+            target: aarch64-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-baml
+      - name: Build client-side WASM inspector bundle
+        working-directory: port
+        run: ./scripts/build-inspect-wasm.sh
+      - name: Build native bombadil binary
+        working-directory: port
+        run: |
+          baml build --native -p bombadil_cli -o bombadil main
+          ls -lh bombadil
+      - name: Upload binary
+        uses: actions/upload-artifact@v4
+        with:
+          name: bombadil-baml-${{ matrix.target }}
+          path: port/bombadil
+
+  baml-tests-unit:
+    name: BAML Check (tests, unit, ${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-linux
+          - os: macos-15
+            target: aarch64-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-baml
+      - name: Run unit tests (incremental on PRs, full on push)
+        working-directory: port
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          pkgs=()
+          for dir in packages/* apps/*; do
+            name="$(basename "$dir")"
+            if [ "$name" = "bombadil_browser_integration_tests" ]; then continue; fi
+            if [ -f "$dir/baml.toml" ]; then
+              pkgs+=(-p "$name")
+            fi
+          done
+
+          mode_args=(--all)
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
+            git cat-file -e "$PR_BASE_SHA^{commit}" 2>/dev/null || \
+              git fetch --quiet --no-tags --depth=1 origin "$PR_BASE_SHA"
+            mode_args=(--since "$PR_BASE_SHA")
+          fi
+          echo "Testing ${pkgs[*]} with ${mode_args[*]}"
+          status=0
+          baml test --native --test-timeout none "${mode_args[@]}" "${pkgs[@]}" || status=$?
+          if [ "$status" -eq 5 ]; then
+            echo "::notice::No unit tests affected by this change"
+            exit 0
+          fi
+          exit "$status"
+
+  baml-tests-browser:
+    name: BAML Check (tests, browser, ${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-linux
+          - os: macos-15
+            target: aarch64-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce # v1.7.3
+        id: setup-chrome
+        if: runner.os == 'Linux'
+        with:
+          chrome-version: stable
+      - if: runner.os == 'Linux'
+        run: echo "CHROME=${{ steps.setup-chrome.outputs.chrome-path }}" >> $GITHUB_ENV
+      - uses: ./.github/actions/setup-baml
+      - name: Run browser integration tests (incremental on PRs, full on push)
+        working-directory: port
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          RUNNER_OS: ${{ runner.os }}
+        run: |
+          set -euo pipefail
+          mode_args=(--all)
+          if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_SHA" ]; then
+            git cat-file -e "$PR_BASE_SHA^{commit}" 2>/dev/null || \
+              git fetch --quiet --no-tags --depth=1 origin "$PR_BASE_SHA"
+            mode_args=(--since "$PR_BASE_SHA")
+          fi
+          extra_args=()
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            extra_args+=(--max-concurrency 6)
+          fi
+          echo "Testing bombadil_browser_integration_tests with ${mode_args[*]} ${extra_args[*]}"
+          status=0
+          baml test --native --test-timeout none "${mode_args[@]}" "${extra_args[@]}" -p bombadil_browser_integration_tests || status=$?
+          if [ "$status" -eq 5 ]; then
+            echo "::notice::No browser integration tests affected by this change"
+            exit 0
+          fi
+          exit "$status"
+
+  baml-tests-exit-codes:
+    name: BAML Check (tests, exit codes, ${{ matrix.target }})
+    needs: baml-build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            target: x86_64-linux
+          - os: macos-15
+            target: aarch64-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce # v1.7.3
+        id: setup-chrome
+        if: runner.os == 'Linux'
+        with:
+          chrome-version: stable
+      - if: runner.os == 'Linux'
+        run: echo "CHROME=${{ steps.setup-chrome.outputs.chrome-path }}" >> $GITHUB_ENV
+      - name: Install GNU timeout on macOS
+        if: runner.os == 'macOS'
+        run: |
+          brew install coreutils
+          echo "$(brew --prefix coreutils)/libexec/gnubin" >> "$GITHUB_PATH"
+      - uses: actions/download-artifact@v4
+        with:
+          name: bombadil-baml-${{ matrix.target }}
+      - name: Run upstream 19-test exit-code suite
+        run: |
+          chmod +x bombadil
+          bash lib/nix/tests-exit-codes.sh "$PWD/bombadil" terminal browser
+
+  baml-inspect-test:
+    name: BAML Inspect UI test (${{ matrix.mode }})
+    needs: baml-build
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [managed, external-create-target, external-attach]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce # v1.7.3
+        id: setup-chrome
+        with:
+          chrome-version: stable
+      - run: echo "CHROME=${{ steps.setup-chrome.outputs.chrome-path }}" >> $GITHUB_ENV
+      - uses: actions/download-artifact@v4
+        with:
+          name: bombadil-baml-x86_64-linux
+      - name: Generate report
+        run: |
+          chmod +x bombadil
+          ./bombadil browser test lib/bombadil-browser-integration-tests/tests/console-error/index.html \
+            --headless --no-sandbox \
+            --output-path report \
+            --exit-on-violation \
+            --time-limit 30s || true
+      - name: Test inspect UI
+        env:
+          MODE: ${{ matrix.mode }}
+          TIME_LIMIT: 20s
+        run: |
+          trap 'kill $(jobs -p) 2>/dev/null || true' EXIT
+
+          ./bombadil browser inspect report --no-open --port 1073 &
+          for i in $(seq 1 30); do
+            if curl -sf http://localhost:1073 > /dev/null 2>&1; then break; fi
+            sleep 1
+          done
+
+          common_args=(
+            --instrument-javascript=""
+            --output-path inspect-test-output
+            --time-limit "$TIME_LIMIT"
+            http://localhost:1073
+            lib/bombadil-inspect/test/inspect.spec.ts
+          )
+
+          case "$MODE" in
+            managed)
+              ./bombadil browser test --headless --no-sandbox "${common_args[@]}"
+              ;;
+            external-create-target|external-attach)
+              initial_url=about:blank
+              external_args=(--remote-debugger http://localhost:9222)
+              if [ "$MODE" = "external-create-target" ]; then
+                external_args+=(--create-target)
+              else
+                initial_url=http://localhost:1073
+              fi
+              "$CHROME" \
+                --headless=new \
+                --no-sandbox \
+                --disable-gpu \
+                --remote-debugging-port=9222 \
+                --user-data-dir="$(mktemp -d)" \
+                "$initial_url" &
+              for i in $(seq 1 30); do
+                if curl -sf http://localhost:9222/json/version > /dev/null 2>&1; then break; fi
+                sleep 1
+              done
+              ./bombadil browser test-external "${external_args[@]}" "${common_args[@]}"
+              ;;
+          esac
+
+  baml-fuzz-test:
+    name: BAML Fuzz test (${{ matrix.os }})
+    needs: baml-build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: bombadil-baml-x86_64-linux
+          - os: macos-15
+            artifact: bombadil-baml-aarch64-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce # v1.7.3
+        id: setup-chrome
+        if: runner.os == 'Linux'
+        with:
+          chrome-version: stable
+      - if: runner.os == 'Linux'
+        run: echo "CHROME=${{ steps.setup-chrome.outputs.chrome-path }}" >> $GITHUB_ENV
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+      - name: Fuzz a page without violations
+        run: |
+          chmod +x bombadil
+          mkdir fuzz-test-output
+          ./bombadil browser fuzz --headless --no-sandbox \
+            --parallelism 2 \
+            --time-limit-fuzz 20s \
+            --time-limit-run 5s \
+            --output-path fuzz-test-output/clean.bin \
+            lib/bombadil-browser-integration-tests/tests/links/a.html
+          test -s fuzz-test-output/clean-0.bin
+      - name: Fuzz a page with a violation
+        run: |
+          code=0
+          ./bombadil browser fuzz --headless --no-sandbox \
+            --parallelism 2 \
+            --exit-on-violation \
+            --time-limit-fuzz 1m \
+            --time-limit-run 10s \
+            --output-path fuzz-test-output/violation.bin \
+            lib/bombadil-browser-integration-tests/tests/console-error/index.html \
+            > fuzz.out || code=$?
+          cat fuzz.out
+          if [ "$code" -ne 2 ]; then
+            echo "expected exit code 2, got $code" >&2
+            exit 1
+          fi
+          trace=$(grep -o 'fuzz-test-output/violation-[0-9]*\.bin' fuzz.out | tail -n 1)
+          ./bombadil trace "$trace" | grep violated
+      - name: Fuzz terminal programs with and without a violation
+        run: |
+          ./bombadil terminal fuzz \
+            --time-limit-fuzz 10s \
+            --time-limit-run 2s \
+            --output-path fuzz-test-output/terminal-clean.bin \
+            -- cat
+          test -s fuzz-test-output/terminal-clean-0.bin
+          code=0
+          ./bombadil terminal fuzz \
+            --exit-on-violation \
+            --time-limit-fuzz 1m \
+            --time-limit-run 2s \
+            --output-path fuzz-test-output/terminal-violation.bin \
+            -- sh -c 'exit 3' \
+            > fuzz.out || code=$?
+          cat fuzz.out
+          if [ "$code" -ne 2 ]; then
+            echo "expected exit code 2, got $code" >&2
+            exit 1
+          fi
+          trace=$(grep -o 'fuzz-test-output/terminal-violation-[0-9]*\.bin' fuzz.out | tail -n 1)
+          ./bombadil trace "$trace" | grep violated
+
+  baml-smoke-test:
+    name: BAML Smoke test (${{ matrix.os }})
+    needs: baml-build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            artifact: bombadil-baml-x86_64-linux
+          - os: macos-15
+            artifact: bombadil-baml-aarch64-darwin
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+      - name: Test binary runs
+        run: |
+          chmod +x bombadil
+          ./bombadil --version
+      - name: Test terminal subcommand
+        run: |
+          ./bombadil terminal test \
+            --specification examples/cat.ts \
+            --output-path terminal-test-output \
+            head -n 100
+          test -s terminal-test-output
+          ./bombadil trace terminal-test-output \
+            > trace-check.out 2> trace-check.err \
+            || { cat trace-check.err; exit 1; }
+          cat trace-check.err
+          if grep -q 'not finished' trace-check.err; then exit 1; fi
+          states=$(grep -c '^#' trace-check.out || true)
+          if [ "$states" -eq 0 ]; then
+            echo "the trace holds no states" >&2
+            exit 1
+          fi
+          ./bombadil trace terminal-test-output --state "$((states - 1))" --screen
+
+  baml-all-checks-passed:
+    if: always()
+    needs:
+      - baml-check-fmt
+      - baml-check
+      - baml-build
+      - baml-tests-unit
+      - baml-tests-browser
+      - baml-tests-exit-codes
+      - baml-inspect-test
+      - baml-fuzz-test
+      - baml-smoke-test
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check all BAML jobs passed
+        if: contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled')
+        run: exit 1

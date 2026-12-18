@@ -1,0 +1,19 @@
+[package]
+name = "antithesis_fuzzer"
+version = "0.8.1"
+edition = "2024"
+publish = false
+
+[lib]
+path = "baml_src/lib.rs"
+
+[dependencies]
+baml_antithesis_fuzzer = { workspace = true }
+antithesis_sdk = { workspace = true }
+log = { workspace = true }
+
+[build-dependencies]
+cc = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,5 @@
+[package]
+name = "bombadil_ltl"
+
+[dependencies]
+hegel_test = { workspace = true }

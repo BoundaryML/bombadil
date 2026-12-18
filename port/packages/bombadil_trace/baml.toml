@@ -1,0 +1,7 @@
+[package]
+name = "bombadil_trace"
+
+[dependencies]
+zstd_codec = { workspace = true }
+bombadil_schema = { workspace = true }
+hegel_test = { workspace = true }

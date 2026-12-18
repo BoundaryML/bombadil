@@ -1,0 +1,17 @@
+[package]
+name = "pty_ghostty"
+version = "0.8.1"
+edition = "2024"
+publish = false
+
+[lib]
+path = "baml_src/lib.rs"
+
+[dependencies]
+baml_pty_ghostty = { workspace = true }
+libc = { workspace = true }
+libghostty-vt = { workspace = true }
+portable-pty = { workspace = true }
+
+[lints]
+workspace = true

@@ -1,0 +1,6 @@
+[package]
+name = "cli_reference"
+
+[dependencies]
+bombadil_cli = { workspace = true }
+clap = { workspace = true }
