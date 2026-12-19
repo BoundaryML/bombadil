@@ -21,6 +21,45 @@ function bundle(base_dir: string, specifier: string) -> string
     }
 }
 
+/// Bundles `specifier` resolved from `base_dir`, returning the bundle code and
+/// the on-disk input files read (including transitive imports and assets).
+function bundle_with_inputs(base_dir: string, specifier: string) -> (string, string[])
+    throws root.specification.result.SpecificationError
+{
+    let spec = bundle_specification(base_dir, specifier);
+    let canonical_base = baml.fs.canonicalize(base_dir) catch (e) {
+        baml.errors.Io => base_dir,
+    };
+    let inputs: string[] = [];
+    for (let mod_key in spec.modules) {
+        let resolved: ResolvedModule? = resolve_specifier(canonical_base, mod_key) catch (e) {
+            root.specification.result.SpecificationError => null,
+        };
+        if let rm: ResolvedModule = resolved {
+            if (rm.kind == oxc_bundler.ModuleKind.OnDisk) {
+                if let p: string = rm.path {
+                    if (!inputs.includes(p)) {
+                        inputs.push(p);
+                    }
+                }
+            }
+        } else {
+            let exists = baml.fs.exists(mod_key) catch (e) {
+                baml.errors.Io => false,
+            };
+            if (exists) {
+                let cp = baml.fs.canonicalize(mod_key) catch (e) {
+                    baml.errors.Io => mod_key,
+                };
+                if (!inputs.includes(cp)) {
+                    inputs.push(cp);
+                }
+            }
+        }
+    }
+    (spec.code, inputs)
+}
+
 /// Bundles `specifier` resolved from `base_dir`, returning code along with entry and module keys.
 function bundle_specification(base_dir: string, specifier: string) -> BundledSpecification
     throws root.specification.result.SpecificationError
@@ -118,5 +157,30 @@ testset "bundler" {
             err_kind,
             root.specification.result.SpecificationErrorKind.TranspilationError,
         )
+    }
+
+    test "bundle_with_inputs_lists_on_disk_files_only" {
+        let temp_dir = baml.fs.make_temp_dir("bombadil-bundle-inputs-");
+        defer {
+            baml.fs.remove_dir_all(temp_dir) catch (e) {
+                baml.errors.Io => null,
+            };
+        }
+        let helper_path = baml.path.join([temp_dir, "helper.ts"]);
+        let entry_path = baml.path.join([temp_dir, "entry.ts"]);
+        baml.fs.write(helper_path, `export const answer = 42;`);
+        baml.fs.write(entry_path, `
+            import { always, actions } from "@antithesishq/bombadil";
+            import { answer } from "./helper.ts";
+            export const _actions = actions(() => []);
+            export const ok = always(() => answer === 42);
+        `);
+        let (let code, let inputs) = bundle_with_inputs(temp_dir, "./entry.ts");
+        assert.is_true(code.includes("__bombadilRequire"));
+        let canonical_entry = baml.fs.canonicalize(entry_path);
+        let canonical_helper = baml.fs.canonicalize(helper_path);
+        assert.is_true(inputs.includes(canonical_entry));
+        assert.is_true(inputs.includes(canonical_helper));
+        assert.equal(inputs.length(), 2)
     }
 }

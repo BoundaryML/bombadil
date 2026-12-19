@@ -105,21 +105,31 @@ class _TerminalIntegrationTest {
         let spec_path = baml.path.join([dir, "spec.ts"]);
         baml.fs.write(spec_path, self.specification_source);
 
-        let driver = root.driver.TerminalDriver.new(
-            bombadil.specification.verifier.Specification.new(spec_path),
-            root.driver.TerminalProgramOptions {
+        let specification_bundle = bombadil.specification.bundler.bundle(".", spec_path) catch (e) {
+            let se: bombadil.specification.result.SpecificationError =>
+                throw bombadil.driver.DriverError.new(se.to_string()),
+        };
+        let driver = root.driver.TerminalDriver {
+            specification_bundle: specification_bundle,
+            program_options: root.driver.TerminalProgramOptions {
                 size: self.size,
                 scrollback_lines_max: self.max_scrollback,
                 quiescence_timeout: baml.time.Duration.from_milliseconds(10n),
                 program: self.program,
                 arguments: self.arguments,
             },
-        );
+        };
         let strategy = _IntegrationTestStrategy {
             rng: baml.random.Xoshiro256PlusPlus.new(seed = hegel_test.seed_to_bytes(self.seed)),
             violations_count: 0,
         };
-        let (let session, let verifier) = driver.new_session(bombadil.driver.RunId.default());
+        let verifier = bombadil.specification.verifier.Verifier.new<
+            root.state.TerminalActionTemplate,
+        >(specification_bundle, root.js.decode_generated_action) catch (e) {
+            let se: bombadil.specification.result.SpecificationError =>
+                throw bombadil.driver.DriverError.new(se.to_string()),
+        };
+        let session = driver.new_session(bombadil.driver.RunId.default());
         let trace_writer = bombadil.driver.NoopTraceWriter.new<
             root.state.TerminalAction,
             root.state.TerminalActionTemplate,
@@ -398,9 +408,10 @@ testset "integration_tests" {
             };
         }
         let spec_path = _write_noop_spec(dir);
-        let driver = root.driver.TerminalDriver.new(
-            bombadil.specification.verifier.Specification.new(spec_path),
-            root.driver.TerminalProgramOptions {
+        let specification_bundle = bombadil.specification.bundler.bundle(".", spec_path);
+        let driver = root.driver.TerminalDriver {
+            specification_bundle: specification_bundle,
+            program_options: root.driver.TerminalProgramOptions {
                 size: bombadil_schema.terminal.TerminalSize {
                     columns: 10,
                     rows: 2,
@@ -410,8 +421,8 @@ testset "integration_tests" {
                 program: "sh",
                 arguments: ["-c", "printf 'abc\\033[3'; sleep 10"],
             },
-        );
-        let (let session, _) = driver.new_session(bombadil.driver.RunId.default());
+        };
+        let session = driver.new_session(bombadil.driver.RunId.default());
         defer {
             session.terminate() catch (e) {
                 bombadil.driver.DriverError => null,
@@ -450,9 +461,10 @@ testset "integration_tests" {
             };
         }
         let spec_path = _write_noop_spec(dir);
-        let driver = root.driver.TerminalDriver.new(
-            bombadil.specification.verifier.Specification.new(spec_path),
-            root.driver.TerminalProgramOptions {
+        let specification_bundle = bombadil.specification.bundler.bundle(".", spec_path);
+        let driver = root.driver.TerminalDriver {
+            specification_bundle: specification_bundle,
+            program_options: root.driver.TerminalProgramOptions {
                 size: bombadil_schema.terminal.TerminalSize {
                     columns: 10,
                     rows: 2,
@@ -465,8 +477,8 @@ testset "integration_tests" {
                     "stty -echo; printf READY; read input; printf '\\033[H\\033[2J\\033[?2026hPART'; sleep 0.05; printf '\\rFINAL\\033[?2026l'; read input",
                 ],
             },
-        );
-        let (let session, _) = driver.new_session(bombadil.driver.RunId.default());
+        };
+        let session = driver.new_session(bombadil.driver.RunId.default());
         defer {
             session.terminate() catch (e) {
                 bombadil.driver.DriverError => null,

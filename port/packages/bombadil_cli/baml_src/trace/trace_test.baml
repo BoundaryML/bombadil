@@ -648,6 +648,40 @@ testset "trace" {
         assert.is_true(true)
     }
 
+    test "extracts_external_screenshots_with_shared_and_missing_payloads" {
+        let dir = baml.fs.make_temp_dir("bombadil-tr-ext-shots-");
+        defer {
+            baml.fs.remove_dir_all(dir) catch (_) {
+                baml.errors.Io => {},
+            };
+        }
+        let png = b"\x89PNG\r\n\x1a\nexternal screenshot fixture";
+        let trace_path = baml.path.join([dir, bombadil_trace.TRACE_FILE_NAME]);
+        let writer = bombadil_trace.TraceFileWriter.create<baml.json.json>(
+            trace_path,
+            bombadil_trace.TraceDriverExternal {},
+            false,
+        );
+        let payloads: uint8array?[] = [png, null, png];
+        for (let payload in payloads) {
+            writer.write_state({ "state": { "screenshot": "not-a-format" } }, payload);
+        }
+        writer.finish();
+        let screenshots = baml.path.join([dir, "screenshots"]);
+        let args = _screenshot_args(dir, screenshots);
+        let result = _show_to_buf(args, bombadil_trace.ByteBuffer.new());
+        assert.equal(result.written, 2);
+        assert.equal(
+            bombadil_trace.read_file_bytes(baml.path.join([screenshots, "0.png"])),
+            png,
+        );
+        assert.equal(
+            bombadil_trace.read_file_bytes(baml.path.join([screenshots, "2.png"])),
+            png,
+        );
+        assert.is_true(!baml.fs.exists(baml.path.join([screenshots, "1.png"])))
+    }
+
     test "extracts_browser_screenshots" {
         let dir = baml.fs.make_temp_dir("bombadil-tr-shots-");
         defer {
@@ -946,7 +980,10 @@ testset "trace" {
         } catch (e) {
             let te: TraceCliError => te.to_string(),
         };
-        assert.equal(err, "--screenshots only applies to browser traces")
+        assert.equal(
+            err,
+            "--screenshots only applies to browser or external traces",
+        )
     }
 
     test "names_screenshots_by_known_formats_only" {

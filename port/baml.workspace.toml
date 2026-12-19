@@ -11,6 +11,7 @@ bombadil_browser_keys = { path = "packages/bombadil_browser_keys" }
 bombadil_cli = { path = "packages/bombadil_cli" }
 bombadil_inspect = { path = "packages/bombadil_inspect" }
 bombadil_ltl = { path = "packages/bombadil_ltl" }
+bombadil_rpc = { path = "packages/bombadil_rpc" }
 bombadil_schema = { path = "packages/bombadil_schema" }
 bombadil_terminal = { path = "packages/bombadil_terminal" }
 bombadil_trace = { path = "packages/bombadil_trace" }

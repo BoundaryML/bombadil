@@ -277,12 +277,7 @@ function read_metadata(raw_json: string) -> ParsedMetadata? throws never {
         if (m.name == "timestamp") {
             let _ = parse_json_u64(m.raw_value) ?? return null;
         } else if (m.name == "action") {
-            let trimmed = m.raw_value.trim();
-            action_raw = if (trimmed == "null") {
-                null
-            } else {
-                m.raw_value
-            };
+            action_raw = m.raw_value;
         } else if (m.name == "violations") {
             violations_raw = m.raw_value;
         }

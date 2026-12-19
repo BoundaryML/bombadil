@@ -11,6 +11,7 @@ function cli_command() -> clap.Command throws never {
         .about("Property-based testing for web UIs")
         .subcommand_required(true)
         .subcommand(root.browser.browser_command())
+        .subcommand(root.external.external_command())
         .subcommand(root.terminal.terminal_command())
         .subcommand(root.trace.trace_command())
         .subcommand(root.skill.skill_command())
@@ -53,6 +54,7 @@ function dispatch_matches(matches: clap.ArgMatches) -> int throws never {
     };
     match (sub.name) {
         "browser" => root.browser.run_matches(sub.matches),
+        "external" => root.external.run_matches(sub.matches),
         "terminal" => root.terminal.run_matches(sub.matches),
         "trace" => _run_trace(sub.matches),
         "skill" => _run_skill(sub.matches),
@@ -193,7 +195,13 @@ testset "cli" {
         };
         let cmd = cli_command();
         assert.equal(cmd.get_name(), "bombadil");
-        assert.equal(non_help(cmd), ["browser", "terminal", "trace", "skill"]);
+        assert.equal(non_help(cmd), [
+            "browser",
+            "external",
+            "terminal",
+            "trace",
+            "skill",
+        ]);
 
         let browser = cmd.find_subcommand("browser") ?? baml.sys.panic("missing browser");
         assert.equal(non_help(browser), [
@@ -209,6 +217,11 @@ testset "cli" {
             let after = sub.get_after_help() ?? "";
             assert.is_true(after.starts_with("Examples:"));
         }
+
+        let external = cmd.find_subcommand("external") ?? baml.sys.panic("missing external");
+        assert.equal(non_help(external), ["test", "fuzz", "shrink"]);
+        let ext_test = external.find_subcommand("test") ?? baml.sys.panic("missing external test");
+        assert.is_true((ext_test.get_after_help() ?? "").starts_with("Examples:"));
 
         let terminal = cmd.find_subcommand("terminal") ?? baml.sys.panic("missing terminal");
         assert.equal(non_help(terminal), ["test", "shrink", "fuzz"]);
@@ -233,6 +246,7 @@ testset "cli" {
         assert.equal(run_cli(["bombadil", "--help"]), 0);
         assert.equal(run_cli(["bombadil", "--version"]), 0);
         assert.equal(run_cli(["bombadil", "browser", "--help"]), 0);
+        assert.equal(run_cli(["bombadil", "external", "--help"]), 0);
         assert.equal(run_cli(["bombadil", "terminal", "--help"]), 0);
         assert.equal(run_cli(["bombadil", "trace", "--help"]), 0);
         assert.equal(run_cli(["bombadil", "skill", "--help"]), 0);

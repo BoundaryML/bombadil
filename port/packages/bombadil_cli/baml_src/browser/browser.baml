@@ -1271,6 +1271,7 @@ function _run_fuzz(matches: clap.ArgMatches) -> int throws BrowserCliError {
             >(bombadil.fuzzer.FuzzOptions {
                 rng: AntithesisRng {},
                 driver: driver,
+                specification_bundle: specification_bundle,
                 strategy: () -> bombadil_browser.strategy.TestStrategy throws never {
                     bombadil_browser.strategy.TestStrategy {
                         rng: AntithesisRng {},
@@ -1379,6 +1380,7 @@ function _run_shrink(matches: clap.ArgMatches) -> int throws BrowserCliError {
             bombadil_browser.trace.FileTraceWriter,
         >(bombadil.shrink.ShrinkOptions {
             driver: driver,
+            specification_bundle: specification_bundle,
             strategy: () -> bombadil_browser.strategy.TestStrategy throws never {
                 bombadil_browser.strategy.TestStrategy {
                     rng: AntithesisRng {},

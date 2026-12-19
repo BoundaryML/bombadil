@@ -81,6 +81,10 @@ function launch_with_bundle<
     interrupted: bombadil.driver.AtomicBool,
     strategy: S,
 ) -> S.StopValue throws bombadil.driver.DriverError {
+    let verifier = bombadil.specification.verifier
+        .new_verifier<root.browser.actions.BrowserActionTemplate>(specification_bundle) catch (e) {
+            bombadil.specification.result.SpecificationError => throw e.to_driver_error(),
+        };
     let driver = root.driver.BrowserDriver {
         origin: origin,
         browser_options: browser_options,
@@ -88,7 +92,7 @@ function launch_with_bundle<
         specification_bundle: specification_bundle,
         blocks: blocks,
     };
-    let (let session, let verifier) = driver.new_session(run_id);
+    let session = driver.new_session(run_id);
     run<S, W>(
         session,
         strategy,

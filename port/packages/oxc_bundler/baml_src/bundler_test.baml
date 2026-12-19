@@ -68,6 +68,7 @@ testset "resolver" {
                 "@antithesishq/bombadil/terminal/defaults/properties",
                 "terminal/defaults/properties.ts",
             ),
+            ("@antithesishq/bombadil/external", "external/index.ts"),
         ];
         for (let pair in cases) {
             let resolved = resolve_specifier(".", pair.0);
@@ -75,20 +76,23 @@ testset "resolver" {
             assert.equal(resolved.specifier, pair.0);
             assert.equal(resolved.path, pair.1);
         }
-        assert.is_true(cases.length() == 13)
+        assert.is_true(cases.length() == 14)
     }
 
     test "lists and reads embedded stdlib files" {
         let files = list_embedded_stdlib();
-        assert.equal(files.length(), 14);
+        assert.equal(files.length(), 15);
         assert.is_true(files.includes("index.ts"));
         assert.is_true(files.includes("browser/defaults/actions.ts"));
         assert.is_true(files.includes("terminal/index.ts"));
+        assert.is_true(files.includes("external/index.ts"));
 
         let root_src = read_embedded_stdlib("@antithesishq/bombadil");
         assert.contains(root_src, "export function extract");
         let term_src = read_embedded_stdlib("@antithesishq/bombadil/terminal");
         assert.contains(term_src, "export enum Attributes");
+        let ext_src = read_embedded_stdlib("@antithesishq/bombadil/external");
+        assert.contains(ext_src, "export function integer");
 
         let err = expect_bundle_error(
             () -> { read_embedded_stdlib("not-bombadil") },
@@ -476,6 +480,51 @@ testset "bundler" {
                 bundled.code,
                 `const firstRow = __bombadilNamed("firstRow", extract(`,
             );
+        })
+    }
+
+    test "bundles real TS spec importing @antithesishq/bombadil/external" {
+        let files: map<string, string> = { "external_spec.ts": `
+            import { always } from "@antithesishq/bombadil";
+            import {
+                actions,
+                extract,
+                float,
+                integer,
+                string,
+                weighted,
+            } from "@antithesishq/bombadil/external";
+
+            type AppState = { count: number };
+            const count = extract((state: AppState) => state.count);
+            export const nonNegative = always(() => count.current >= 0);
+
+            const edits = actions(() => [
+                { setCount: integer({ min: 0, max: 10 }) },
+                { setRatio: float({ min: 0, max: 1 }) },
+                { setLabel: string({ charset: "abc", minLength: 1, maxLength: 4 }) },
+            ]);
+            export const allActions = weighted([[1, edits]]);
+        ` };
+        with_temp_project("oxc-spec-external-", files, (dir) -> {
+            let resolved = resolve_specifier(dir, "@antithesishq/bombadil/external");
+            assert.equal(resolved.kind, ModuleKind.Embedded);
+            assert.equal(resolved.path, "external/index.ts");
+
+            let bundled = bundle_entry_file(`${dir}/external_spec.ts`);
+            assert.equal(bundled.entry_key, "./external_spec.ts");
+            assert.is_true(bundled.modules.includes("@antithesishq/bombadil/external"));
+            assert.is_true(bundled.modules.includes("@antithesishq/bombadil"));
+            assert.is_true(bundled.modules.includes("@antithesishq/bombadil/actions"));
+            assert.is_true(bundled.modules.includes("@antithesishq/bombadil/internal"));
+            assert.contains(bundled.code, `module.exports.integer = integer;`);
+            assert.contains(bundled.code, `module.exports.float = float;`);
+            assert.contains(bundled.code, `module.exports.string = string;`);
+            assert.contains(
+                bundled.code,
+                `const count = __bombadilNamed("count", extract(`,
+            );
+            assert.is_true(!bundled.code.includes("type AppState"));
         })
     }
 

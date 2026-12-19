@@ -161,8 +161,25 @@ function run<
         let err: root.driver.DriverError => _RunOutcomeErr { error: err },
     };
 
+    let terminated_err: root.driver.DriverError? = {
+        session.terminate();
+        null
+    } catch (e) {
+        let err: root.driver.DriverError => err,
+    };
+
     let step_error: root.model.StepError? = match (outcome) {
-        _RunOutcomeOk<Strat.StopValue> => last.error,
+        _RunOutcomeOk<Strat.StopValue> => {
+            if let existing: root.model.StepError = last.error {
+                existing
+            } else if let te: root.driver.DriverError = terminated_err {
+                root.model.StepErrorFailed {
+                    message: `failed to terminate the session: ${te.to_string()}`,
+                }
+            } else {
+                null
+            }
+        },
         let err: _RunOutcomeErr => root.model.StepErrorFailed {
             message: err.error.to_string(),
         },
@@ -190,13 +207,6 @@ function run<
         let err: root.driver.DriverError => err,
     };
     let finished_err: root.driver.DriverError? = write_err ?? finish_call_err;
-
-    let terminated_err: root.driver.DriverError? = {
-        session.terminate();
-        null
-    } catch (e) {
-        let err: root.driver.DriverError => err,
-    };
 
     log.debug("test finished");
 
@@ -353,10 +363,45 @@ function _run_test<
     last: _LastStep<A>,
 ) -> Strat.StopValue throws root.driver.DriverError {
     let waiting_since = baml.time.Instant.now();
+    // Driver clocks describe property timing, not how long the host can wait.
+    let started = baml.time.Instant.now();
+    let budget: baml.time.Duration? = if let deadline: bombadil_schema.Time = strategy.deadline() {
+        let now = bombadil_schema.Time.from_system_time(baml.time.Instant.now());
+        let diff_us = deadline.as_micros() - now.as_micros();
+        let clamped_us = if (diff_us > 0n) { diff_us } else { 0n };
+        baml.time.Duration.from_microseconds(clamped_us)
+    } else {
+        null
+    };
+
+    let expired = () -> bool {
+        if let limit: baml.time.Duration = budget {
+            started.elapsed().to_nanoseconds() >= limit.to_nanoseconds()
+        } else {
+            false
+        }
+    };
 
     while (!interrupted.load()) {
+        let stall_timeout = driver.stall_timeout();
+        let stall_ns = stall_timeout.to_nanoseconds() - waiting_since.elapsed().to_nanoseconds();
+        if (stall_ns <= 0n) {
+            log.error(
+                `driver stalled: no event for ${stall_timeout.to_milliseconds()}ms, stopping`,
+            );
+            last.error = root.model.StepErrorStalled {};
+            return strategy.on_stalled();
+        }
+        let poll_ns = POLL_INTERVAL.to_nanoseconds();
+        let wait_dur = if (poll_ns < stall_ns) {
+            POLL_INTERVAL
+        } else {
+            baml.time.Duration.from_nanoseconds(stall_ns)
+        };
+        // A state that is already waiting is evaluated even after the
+        // deadline, so a slow startup still checks the first state.
         let event =
-            driver.next_event(POLL_INTERVAL) ?? throw root.driver.DriverError.new("driver closed");
+            driver.next_event(wait_dur) ?? throw root.driver.DriverError.new("driver closed");
         match (event) {
             let sc: root.driver.DriverEventStateChanged<St> => {
                 let control = _handle_state_changed<A, T, St, S, Strat, W>(
@@ -372,6 +417,10 @@ function _run_test<
                 match (control) {
                     let stop: ControlFlowStop<Strat.StopValue> => return stop.value,
                     let cont: ControlFlowContinue<root.model.Picked<A>> => {
+                        if (expired()) {
+                            last.error = root.model.StepErrorTimeLimit {};
+                            return strategy.on_time_limit();
+                        }
                         let picked = cont.value;
                         log.info(`picked action: ${picked.action.format()}`);
                         last.action = picked;
@@ -382,21 +431,10 @@ function _run_test<
                 }
             },
             root.driver.DriverEventTimeout => {
-                if let deadline: bombadil_schema.Time = strategy.deadline() {
-                    let now = bombadil_schema.Time.from_system_time(baml.time.Instant.now());
-                    if (now >= deadline) {
-                        log.warn("time limit reached while waiting for driver, stopping");
-                        last.error = root.model.StepErrorTimeLimit {};
-                        return strategy.on_time_limit();
-                    }
-                }
-                let stall_timeout = driver.stall_timeout();
-                if (waiting_since.elapsed().to_nanoseconds() >= stall_timeout.to_nanoseconds()) {
-                    log.error(
-                        `driver stalled: no event for ${stall_timeout.to_milliseconds()}ms, stopping`,
-                    );
-                    last.error = root.model.StepErrorStalled {};
-                    return strategy.on_stalled();
+                if (expired()) {
+                    log.warn("time limit reached while waiting for driver, stopping");
+                    last.error = root.model.StepErrorTimeLimit {};
+                    return strategy.on_time_limit();
                 }
             },
             let de: root.driver.DriverEventError => {

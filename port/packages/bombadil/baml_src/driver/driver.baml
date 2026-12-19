@@ -35,6 +35,15 @@ class DriverError {
     }
 }
 
+/// The enclosing command ran out of time, not the driver's own handshake.
+class SessionDeadline {
+    implements baml.ToString {
+        function to_string(self) -> string {
+            "time limit reached during session initialization"
+        }
+    }
+}
+
 /// Thread-safe mutable boolean flag shared across spawned tasks.
 class AtomicBool {
     _value: bool,
@@ -213,8 +222,14 @@ interface InterfaceDriver {
     type Session extends InterfaceSession;
     type ActionTemplate;
 
-    function new_session(self, run_id: RunId) -> (Self.Session, StepVerifier<Self.ActionTemplate>)
-        throws DriverError;
+    function new_session(self, run_id: RunId) -> Self.Session throws DriverError;
+
+    /// Drivers with a blocking handshake can bound it by the run budget.
+    function new_session_until(self, run_id: RunId, deadline: baml.time.Instant) -> Self.Session
+        throws DriverError | SessionDeadline
+    {
+        self.new_session(run_id)
+    }
 }
 
 /// Writes states, errors, and completion markers for a single test run.

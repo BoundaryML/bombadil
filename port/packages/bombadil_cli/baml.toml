@@ -8,6 +8,7 @@ bombadil_browser = { workspace = true }
 bombadil_browser_keys = { workspace = true }
 bombadil_inspect = { workspace = true }
 bombadil_ltl = { workspace = true }
+bombadil_rpc = { workspace = true }
 bombadil_schema = { workspace = true }
 bombadil_terminal = { workspace = true }
 bombadil_trace = { workspace = true }

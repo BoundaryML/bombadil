@@ -60,44 +60,20 @@ class TerminalProgramOptions {
 
 /// Spawns `TerminalSession`s driven by a bundled TypeScript/JS specification.
 class TerminalDriver {
-    _specification_bundle: string,
-    _program_options: TerminalProgramOptions,
-
-    /// Bundles `specification` once so every spawned session shares the compiled code.
-    function new(
-        specification: bombadil.specification.verifier.Specification,
-        program_options: TerminalProgramOptions,
-    ) -> TerminalDriver throws bombadil.driver.DriverError {
-        let specification_bundle = bombadil.specification.bundler
-            .bundle(".", specification.module_specifier) catch (e) {
-                let se: bombadil.specification.result.SpecificationError =>
-                    throw bombadil.driver.DriverError.new(`bundle failed: ${se.to_string()}`),
-            };
-        TerminalDriver {
-            _specification_bundle: specification_bundle,
-            _program_options: program_options,
-        }
-    }
+    specification_bundle: string,
+    program_options: TerminalProgramOptions,
 
     implements bombadil.driver.InterfaceDriver {
         type Session = TerminalSession;
         type ActionTemplate = root.state.TerminalActionTemplate;
 
-        function new_session(
-            self,
-            run_id: bombadil.driver.RunId,
-        ) -> (
-            TerminalSession,
-            bombadil.driver.StepVerifier<root.state.TerminalActionTemplate>,
-        ) throws bombadil.driver.DriverError {
-            let verifier = bombadil.specification.verifier.Verifier.new<
-                root.state.TerminalActionTemplate,
-            >(self._specification_bundle, root.js.decode_generated_action) catch (e) {
-                let se: bombadil.specification.result.SpecificationError =>
-                    throw bombadil.driver.DriverError.new(se.to_string()),
-            };
-            let extractor = root.extractors.Extractors.initialize(self._specification_bundle);
-            let opts = self._program_options;
+        function new_session(self, run_id: bombadil.driver.RunId) -> TerminalSession
+            throws bombadil.driver.DriverError
+        {
+            let extractor = bombadil.specification.extract.SnapshotExtractor.initialize(
+                self.specification_bundle,
+            );
+            let opts = self.program_options;
 
             let terminal = pty_ghostty.GhosttyTerminal.new(
                 opts.size.rows,
@@ -120,20 +96,17 @@ class TerminalDriver {
 
             baml.sys.sleep(INITIATE_STARTUP_DELAY);
 
-            (
-                TerminalSession {
-                    _extractor: extractor,
-                    _terminal: terminal,
-                    _process: process,
-                    _output: output,
-                    _size: opts.size,
-                    _quiescence_timeout: opts.quiescence_timeout,
-                    _last_action: null,
-                    _last_output_at: baml.time.Instant.now(),
-                    _snapshot_failed: false,
-                },
-                verifier,
-            )
+            TerminalSession {
+                _extractor: extractor,
+                _terminal: terminal,
+                _process: process,
+                _output: output,
+                _size: opts.size,
+                _quiescence_timeout: opts.quiescence_timeout,
+                _last_action: null,
+                _last_output_at: baml.time.Instant.now(),
+                _snapshot_failed: false,
+            }
         }
     }
 }
@@ -254,7 +227,7 @@ function sgr_mouse_click_sequence(row: int, column: int) -> string throws never 
 
 /// Active session interacting with a PTY child process and Ghostty VT emulator.
 class TerminalSession {
-    _extractor: root.extractors.Extractors,
+    _extractor: bombadil.specification.extract.SnapshotExtractor,
     _terminal: pty_ghostty.GhosttyTerminal,
     _process: root.pty.PtyProcess,
     _output: root.pty.PtyOutput,
@@ -424,7 +397,7 @@ class TerminalSession {
             state: root.state.TerminalState,
             last_action: root.state.TerminalAction?,
         ) -> bombadil_schema.Snapshot[] throws bombadil.driver.DriverError {
-            self._extractor.run_extractors(state)
+            root.js.extract_terminal_snapshots(self._extractor, state)
         }
 
         function state_timestamp(self, state: root.state.TerminalState) -> baml.time.Instant {
@@ -1219,27 +1192,26 @@ testset "driver" {
         assert.is_true(!received_empty)
     }
 
-    test "terminal_driver_new_rejects_missing_spec_file" {
-        let err_msg = {
-            TerminalDriver.new(
-                bombadil.specification.verifier.Specification.new(
-                    "/nonexistent/does-not-exist-spec.ts",
-                ),
-                TerminalProgramOptions {
-                    size: bombadil_schema.terminal.TerminalSize {
-                        columns: 80,
-                        rows: 24,
-                    },
-                    scrollback_lines_max: 100,
-                    quiescence_timeout: baml.time.Duration.from_milliseconds(10n),
-                    program: "sh",
-                    arguments: [],
+    test "terminal_driver_new_session_rejects_invalid_bundle" {
+        let driver = TerminalDriver {
+            specification_bundle: "function broken(",
+            program_options: TerminalProgramOptions {
+                size: bombadil_schema.terminal.TerminalSize {
+                    columns: 80,
+                    rows: 24,
                 },
-            );
-            ""
-        } catch (e) {
-            let de: bombadil.driver.DriverError => de.to_string(),
+                scrollback_lines_max: 100,
+                quiescence_timeout: baml.time.Duration.from_milliseconds(10n),
+                program: "sh",
+                arguments: [],
+            },
         };
-        assert.contains(err_msg, "bundle failed")
+        let failed = {
+            driver.new_session(bombadil.driver.RunId.default());
+            false
+        } catch (e) {
+            bombadil.driver.DriverError => true,
+        };
+        assert.is_true(failed)
     }
 }

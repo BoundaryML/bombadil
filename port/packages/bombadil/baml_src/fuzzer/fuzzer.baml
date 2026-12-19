@@ -33,7 +33,14 @@ class WorkerMessageFailed {
     error: string,
 }
 
-type WorkerMessage<A> = WorkerMessageStart | WorkerMessageStep<A> | WorkerMessageFailed;
+class WorkerMessageSetupFailed {
+    error: string,
+}
+
+type WorkerMessage<A> = WorkerMessageStart
+    | WorkerMessageStep<A>
+    | WorkerMessageFailed
+    | WorkerMessageSetupFailed;
 
 class _WorkerState<A> {
     worker_id: WorkerId,
@@ -60,6 +67,8 @@ enum FuzzExitReason {
     Interrupted,
     ExitOnViolation,
     WorkersPanicked,
+    /// Every worker stopped because it could not set up a run.
+    WorkersFailedSetup,
 }
 
 /// Reason an individual fuzz run stopped.
@@ -87,7 +96,7 @@ type FuzzMode = FuzzModeSwarm | FuzzModeRandomWalk;
 /// Configuration for a parallel fuzzing campaign.
 class FuzzOptions<
     A extends root.render.Format,
-    T extends root.driver.ActionTemplate<A>,
+    T extends root.driver.ActionTemplate<A> & root.driver.FromGeneratedAction,
     St extends root.driver.RunState,
     S extends root.driver.InterfaceSession<Action = A, ActionTemplate = T, State = St>,
     D extends root.driver.InterfaceDriver<Session = S, ActionTemplate = T>,
@@ -96,9 +105,10 @@ class FuzzOptions<
 > {
     rng: baml.random.Rng,
     driver: D,
+    /// Bundled specification each run builds its verifier from.
+    specification_bundle: string,
     /// Creates the driver-specific strategy that each run uses. It decides
-    /// when a run stops and which actions are allowed, but its choice of
-    /// action is ignored. It should not print.
+    /// when a run stops and which actions are allowed.
     strategy: () -> Inner throws never,
     output_writer: O,
     /// Receives the action templates of every run.
@@ -120,6 +130,9 @@ class FuzzResult {
     property_violation_run_ids: map<string, root.driver.RunId[]>,
     /// The runs that errored, grouped by their error message.
     run_errors: map<string, root.driver.RunId[]>,
+    /// The errors of the workers that stopped because they could not set
+    /// up a run.
+    setup_errors: string[],
     worker_panics: string[],
 
     /// All unique run IDs that violated at least one property, sorted ascending.
@@ -185,7 +198,7 @@ class _WriterLock {}
 /// communicating over `baml.sync.Channel`.
 function fuzz<
     A extends root.render.Format,
-    T extends root.driver.ActionTemplate<A>,
+    T extends root.driver.ActionTemplate<A> & root.driver.FromGeneratedAction,
     St extends root.driver.RunState,
     S extends root.driver.InterfaceSession<Action = A, ActionTemplate = T, State = St>,
     D extends root.driver.InterfaceDriver<Session = S, ActionTemplate = T>,
@@ -246,7 +259,9 @@ function fuzz<
     let render_handle = _render_loop_spawn<A>(options.interrupted, finished, fuzz_state);
 
     let runs_count = 0;
+    let observed = false;
     let exit_reason: FuzzExitReason? = null;
+    let setup_errors: string[] = [];
     let run_errors: map<string, root.driver.RunId[]> = {};
 
     // Runs until every worker has stopped and closed the channel, so no
@@ -262,6 +277,7 @@ function fuzz<
                 runs_count += 1;
             },
             let step: WorkerMessageStep<A> => {
+                observed = true;
                 let triggered_exit = _apply_step_message<A>(
                     fuzz_state,
                     step,
@@ -275,6 +291,9 @@ function fuzz<
             },
             let failed: WorkerMessageFailed => {
                 _record_run_id_in_map(run_errors, failed.error, failed.run_id);
+            },
+            let setup_failed: WorkerMessageSetupFailed => {
+                setup_errors.push(setup_failed.error);
             },
         }
     }
@@ -300,15 +319,27 @@ function fuzz<
         FuzzExitReason.Interrupted
     } else if (worker_panics.length() == options.parallelism) {
         FuzzExitReason.WorkersPanicked
+    } else if (setup_errors.length() == options.parallelism) {
+        FuzzExitReason.WorkersFailedSetup
     } else {
         FuzzExitReason.TimeLimit
     };
+
+    if (
+        !observed
+            && run_errors.keys().collect().length() == 0
+            && setup_errors.length() == 0
+            && worker_panics.length() == 0
+    ) {
+        throw root.driver.DriverError.new("fuzz campaign ended before evaluating any state");
+    }
 
     FuzzResult {
         exit_reason: final_reason,
         runs_count: runs_count,
         property_violation_run_ids: fuzz_state.property_violation_run_ids,
         run_errors: run_errors,
+        setup_errors: setup_errors,
         worker_panics: worker_panics,
     }
 }
@@ -346,7 +377,7 @@ function _apply_step_message<A>(
 
 function _run_worker_guarded<
     A extends root.render.Format,
-    T extends root.driver.ActionTemplate<A>,
+    T extends root.driver.ActionTemplate<A> & root.driver.FromGeneratedAction,
     St extends root.driver.RunState,
     S extends root.driver.InterfaceSession<Action = A, ActionTemplate = T, State = St>,
     D extends root.driver.InterfaceDriver<Session = S, ActionTemplate = T>,
@@ -398,7 +429,7 @@ function _run_worker_guarded<
 
 function _run_worker_loop<
     A extends root.render.Format,
-    T extends root.driver.ActionTemplate<A>,
+    T extends root.driver.ActionTemplate<A> & root.driver.FromGeneratedAction,
     St extends root.driver.RunState,
     S extends root.driver.InterfaceSession<Action = A, ActionTemplate = T, State = St>,
     D extends root.driver.InterfaceDriver<Session = S, ActionTemplate = T>,
@@ -421,7 +452,8 @@ function _run_worker_loop<
             `worker ${worker_id} entering iteration ${iteration} (run_id=${run_id})`,
         );
         let test_start = bombadil_schema.Time.from_system_time(baml.time.Instant.now());
-        if (test_start > fuzz_deadline) {
+        let run_deadline = baml.time.Instant.now() + options.time_limit_run;
+        if (test_start >= fuzz_deadline) {
             break;
         }
         let run_seed = rng.random_int();
@@ -433,26 +465,36 @@ function _run_worker_loop<
         } else {
             FuzzModeRandomWalk {}
         };
-        let (let session, let verifier) = options.driver.new_session(run_id) catch (e) {
-            let err: root.driver.DriverError =>
-                baml.sys.panic(`driver initiate failed: ${err.message}`),
+        let setup_result: (root.specification.verifier.Verifier<T>, S, O.Writer)
+            | root.driver.SessionDeadline
+            | root.driver.DriverError = {
+            let verifier = root.specification.verifier
+                .new_verifier<T>(options.specification_bundle) catch (e) {
+                    let se: root.specification.result.SpecificationError =>
+                        throw se.to_driver_error(),
+                };
+            let session = options.driver.new_session_until(run_id, run_deadline);
+            let writer = baml.sync.atomic(writer_lock, () -> O.Writer {
+                options.output_writer.trace_writer(run_id)
+            });
+            (verifier, session, writer)
+        } catch (e) {
+            let dl: root.driver.SessionDeadline => dl,
+            let err: root.driver.DriverError => err,
         };
-        let strategy = FuzzStrategy<A, T, St, Inner> {
-            inner: (options.strategy)(),
-            worker_id: worker_id,
-            run_id: run_id,
-            rng: _seed_to_rng(run_seed),
-            test_start: test_start,
-            test_deadline: test_start + options.time_limit_run,
-            worker_tx: worker_channel,
-            mode: mode,
-            excluded: {},
-        };
-        let trace_writer = baml.sync.atomic(writer_lock, () -> O.Writer {
-            options.output_writer.trace_writer(run_id)
-        }) catch (e) {
-            let err: root.driver.DriverError =>
-                baml.sys.panic(`initializing trace writer failed: ${err.message}`),
+        let (let verifier, let session, let trace_writer) = match (setup_result) {
+            let ready: (root.specification.verifier.Verifier<T>, S, O.Writer) => ready,
+            root.driver.SessionDeadline => break,
+            let err: root.driver.DriverError => {
+                if (!options.interrupted.load()) {
+                    let msg = err.to_string();
+                    log.error(`worker ${worker_id} failed to set up run ${run_id}: ${msg}`);
+                    worker_channel.send(WorkerMessageSetupFailed { error: msg }) catch (ce) {
+                        baml.sync.ChannelClosed => null,
+                    };
+                }
+                break;
+            },
         };
 
         worker_channel.send(WorkerMessageStart {
@@ -464,6 +506,25 @@ function _run_worker_loop<
             },
         };
 
+        let candidate_deadline = test_start + options.time_limit_run;
+        let test_deadline = if (candidate_deadline < fuzz_deadline) {
+            candidate_deadline
+        } else {
+            fuzz_deadline
+        };
+        let strategy = FuzzStrategy<A, T, St, Inner> {
+            inner: (options.strategy)(),
+            observed: false,
+            worker_id: worker_id,
+            run_id: run_id,
+            rng: _seed_to_rng(run_seed),
+            test_start: test_start,
+            test_deadline: test_deadline,
+            worker_tx: worker_channel,
+            mode: mode,
+            excluded: {},
+        };
+
         let weights_run: root.model.WeightsRun<A, T>? = if let w: root.model.Weights<
             A,
             T,
@@ -473,7 +534,7 @@ function _run_worker_loop<
             null
         };
 
-        let run_err: string? = {
+        let run_result: ExitReason | root.driver.DriverError = {
             let value = root.runner.run<A, T, St, S, FuzzStrategy<A, T, St, Inner>, O.Writer>(
                 session,
                 strategy,
@@ -486,18 +547,35 @@ function _run_worker_loop<
             log.info(
                 `worker ${worker_id} finished runner.run (iteration=${iteration}, run_id=${run_id}, result=${value})`,
             );
-            null
+            value
         } catch (e) {
             let err: root.driver.DriverError => {
-                let msg = err.to_string();
                 log.error(
-                    `worker ${worker_id} run ended with an error (iteration=${iteration}, run_id=${run_id}): ${msg}`,
+                    `worker ${worker_id} run ended with an error (iteration=${iteration}, run_id=${run_id}): ${err.to_string()}`,
                 );
-                msg
+                err
             },
         };
 
-        if let err_msg: string = run_err {
+        // A run that the campaign's end or an interrupt cut short before
+        // its first state is not a failure of that run.
+        let cut_short = match (run_result) {
+            ExitReason.TimeLimit => strategy.test_deadline == fuzz_deadline,
+            ExitReason.Interrupted => true,
+            _ => false,
+        };
+        let failure: string? = match (run_result) {
+            ExitReason.Stalled => "driver stalled",
+            let err: root.driver.DriverError => err.to_string(),
+            _ => {
+                if (!strategy.observed && !cut_short) {
+                    "run ended before evaluating any state"
+                } else {
+                    null
+                }
+            },
+        };
+        if let err_msg: string = failure {
             worker_channel.send(WorkerMessageFailed {
                 run_id: run_id,
                 error: err_msg,
@@ -508,12 +586,6 @@ function _run_worker_loop<
             };
         }
 
-        log.debug("terminating session");
-        session.terminate() catch (e) {
-            let err: root.driver.DriverError => {
-                log.error(`failed to terminate session: ${err.to_string()}`);
-            },
-        };
         iteration += 1;
     }
 }
@@ -634,6 +706,7 @@ class FuzzStrategy<
     Inner extends root.runner.RunStrategy<A, T, St>,
 > {
     inner: Inner,
+    observed: bool,
     worker_id: WorkerId,
     run_id: root.driver.RunId,
     rng: baml.random.Rng,
@@ -691,6 +764,9 @@ class FuzzStrategy<
         ) -> root.runner.ControlFlow<ExitReason, root.model.Picked<A>>
             throws root.driver.DriverError
         {
+            // The last state of a run can still violate properties, whichever
+            // way the run stops.
+            self.observed = true;
             let violations = [...properties.violations];
 
             if (properties.all_definite) {
@@ -701,7 +777,9 @@ class FuzzStrategy<
                 };
             }
 
-            if (state.timestamp() >= self.test_deadline) {
+            if (
+                bombadil_schema.Time.from_system_time(baml.time.Instant.now()) >= self.test_deadline
+            ) {
                 log.info("time limit reached, stopping");
                 self.send_step(state, null, violations);
                 return root.runner.ControlFlowStop {
@@ -820,6 +898,15 @@ class _SwarmKey {
             self.value == other.value
         }
     }
+
+    implements root.driver.FromGeneratedAction {
+        function from_generated(value: baml.json.json) -> Self throws root.driver.DriverError {
+            match (value) {
+                let n: int => _SwarmKey { value: n },
+                _ => throw root.driver.DriverError.new("expected integer _SwarmKey"),
+            }
+        }
+    }
 }
 
 function _draw_swarm_leaves(
@@ -850,45 +937,6 @@ class _FuzzTestState {
             bombadil_schema.Time.from_system_time(
                 self.started_at + baml.time.Duration.from_milliseconds(self.step + 0n),
             )
-        }
-    }
-}
-
-class _FuzzTestVerifier {
-    violate_at_step: int?,
-
-    implements root.driver.StepVerifier<_SwarmKey> {
-        function step(
-            self,
-            snapshots: bombadil_schema.Snapshot[],
-            time: bombadil_schema.Time,
-        ) -> root.driver.StepResult<_SwarmKey> {
-            let current_step = match (snapshots.at(0)?.value) {
-                let n: int => n,
-                _ => 0,
-            };
-            let viol: bombadil_schema.Violation? = if (self.violate_at_step == current_step) {
-                bombadil_schema.ViolationFalse {
-                    time: time,
-                    condition: "ok",
-                    snapshots: snapshots,
-                }
-            } else {
-                null
-            };
-            root.driver.StepResult {
-                properties: [
-                    root.driver.PropertyEval {
-                        name: "always_ok",
-                        violation: viol,
-                    },
-                ],
-                actions: root.tree.Tree.branch([
-                    (1, root.tree.Tree.leaf(_SwarmKey { value: 1 })),
-                    (1, root.tree.Tree.leaf(_SwarmKey { value: 2 })),
-                ]),
-                all_definite: false,
-            }
         }
     }
 }
@@ -948,27 +996,36 @@ class _FuzzTestSession {
 }
 
 class _FuzzTestDriver {
-    violate_at_step: int?,
+    fail_setup: string?,
+    deadline_setup: bool,
 
     implements root.driver.InterfaceDriver {
         type Session = _FuzzTestSession;
         type ActionTemplate = _SwarmKey;
 
-        function new_session(
+        function new_session(self, run_id: root.driver.RunId) -> _FuzzTestSession
+            throws root.driver.DriverError
+        {
+            if let err: string = self.fail_setup {
+                throw root.driver.DriverError.new(err);
+            }
+            _FuzzTestSession {
+                state: _FuzzTestState {
+                    step: 0,
+                    started_at: baml.time.Instant.now(),
+                },
+            }
+        }
+
+        function new_session_until(
             self,
             run_id: root.driver.RunId,
-        ) -> (_FuzzTestSession, root.driver.StepVerifier<_SwarmKey>) {
-            (
-                _FuzzTestSession {
-                    state: _FuzzTestState {
-                        step: 0,
-                        started_at: baml.time.Instant.now(),
-                    },
-                },
-                _FuzzTestVerifier {
-                    violate_at_step: self.violate_at_step,
-                },
-            )
+            deadline: baml.time.Instant,
+        ) -> _FuzzTestSession throws root.driver.DriverError | root.driver.SessionDeadline {
+            if (self.deadline_setup) {
+                throw root.driver.SessionDeadline {};
+            }
+            self.new_session(run_id)
         }
     }
 }
@@ -1044,6 +1101,12 @@ testset "fuzzer" {
     }
 
     test "fuzz_exits_on_violation_and_collects_run_ids" {
+        let bundle = root.specification.bundler.bundle_source(`
+            import { always, actions, extract } from "@antithesishq/bombadil";
+            const step = extract((s) => s.step);
+            export const always_ok = always(() => step.current !== 2);
+            export const keys = actions(() => [1, 2]);
+        `);
         let result = fuzz<
             _SwarmKey,
             _SwarmKey,
@@ -1054,7 +1117,11 @@ testset "fuzzer" {
             _FuzzInnerStrategy,
         >(FuzzOptions {
             rng: _seed_to_rng(7),
-            driver: _FuzzTestDriver { violate_at_step: 2 },
+            driver: _FuzzTestDriver {
+                fail_setup: null,
+                deadline_setup: false,
+            },
+            specification_bundle: bundle,
             strategy: () -> _FuzzInnerStrategy { _FuzzInnerStrategy { max_steps: 5 } },
             output_writer: root.driver.NoopOutputWriter.new<_SwarmKey, _SwarmKey, _FuzzTestState>(),
             templates: null,
@@ -1069,6 +1136,92 @@ testset "fuzzer" {
         assert.equal(result.exit_reason, FuzzExitReason.ExitOnViolation);
         assert.is_true(result.runs_count >= 1);
         assert.is_true(result.violation_run_ids().length() >= 1);
+        assert.equal(result.setup_errors.length(), 0);
         assert.equal(result.worker_panics.length(), 0)
+    }
+
+    test "fuzz_reports_workers_failed_setup" {
+        let bundle = root.specification.bundler.bundle_source(`
+            import { always, actions } from "@antithesishq/bombadil";
+            export const ok = always(() => true);
+            export const keys = actions(() => [1]);
+        `);
+        let result = fuzz<
+            _SwarmKey,
+            _SwarmKey,
+            _FuzzTestState,
+            _FuzzTestSession,
+            _FuzzTestDriver,
+            root.driver.NoopOutputWriter<_SwarmKey, _SwarmKey, _FuzzTestState>,
+            _FuzzInnerStrategy,
+        >(FuzzOptions {
+            rng: _seed_to_rng(1),
+            driver: _FuzzTestDriver {
+                fail_setup: "handshake refused",
+                deadline_setup: false,
+            },
+            specification_bundle: bundle,
+            strategy: () -> _FuzzInnerStrategy { _FuzzInnerStrategy { max_steps: 1 } },
+            output_writer: root.driver.NoopOutputWriter.new<_SwarmKey, _SwarmKey, _FuzzTestState>(),
+            templates: null,
+            weights: null,
+            interrupted: root.driver.AtomicBool.new(false),
+            time_limit_fuzz: baml.time.Duration.from_seconds(5n),
+            time_limit_run: baml.time.Duration.from_seconds(2n),
+            swarm: false,
+            parallelism: 2,
+            exit_on_violation: false,
+        });
+        assert.equal(result.exit_reason, FuzzExitReason.WorkersFailedSetup);
+        assert.equal(result.runs_count, 0);
+        assert.equal(result.setup_errors, [
+            "handshake refused",
+            "handshake refused",
+        ]);
+        assert.equal(result.worker_panics.length(), 0)
+    }
+
+    test "fuzz_session_deadline_stops_without_setup_error_and_bails_when_unobserved" {
+        let bundle = root.specification.bundler.bundle_source(`
+            import { always, actions } from "@antithesishq/bombadil";
+            export const ok = always(() => true);
+            export const keys = actions(() => [1]);
+        `);
+        let err_msg = {
+            fuzz<
+                _SwarmKey,
+                _SwarmKey,
+                _FuzzTestState,
+                _FuzzTestSession,
+                _FuzzTestDriver,
+                root.driver.NoopOutputWriter<_SwarmKey, _SwarmKey, _FuzzTestState>,
+                _FuzzInnerStrategy,
+            >(FuzzOptions {
+                rng: _seed_to_rng(2),
+                driver: _FuzzTestDriver {
+                    fail_setup: null,
+                    deadline_setup: true,
+                },
+                specification_bundle: bundle,
+                strategy: () -> _FuzzInnerStrategy { _FuzzInnerStrategy { max_steps: 1 } },
+                output_writer: root.driver.NoopOutputWriter.new<
+                    _SwarmKey,
+                    _SwarmKey,
+                    _FuzzTestState,
+                >(),
+                templates: null,
+                weights: null,
+                interrupted: root.driver.AtomicBool.new(false),
+                time_limit_fuzz: baml.time.Duration.from_seconds(5n),
+                time_limit_run: baml.time.Duration.from_seconds(2n),
+                swarm: false,
+                parallelism: 1,
+                exit_on_violation: false,
+            });
+            ""
+        } catch (e) {
+            let err: root.driver.DriverError => err.to_string(),
+        };
+        assert.equal(err_msg, "fuzz campaign ended before evaluating any state")
     }
 }

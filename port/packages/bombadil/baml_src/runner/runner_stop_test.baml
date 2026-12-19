@@ -108,19 +108,13 @@ class _FakeDriver {
         type Session = _FakeSession;
         type ActionTemplate = _StopTestAction;
 
-        function new_session(
-            self,
-            run_id: root.driver.RunId,
-        ) -> (_FakeSession, root.driver.StepVerifier<_StopTestAction>) {
+        function new_session(self, run_id: root.driver.RunId) -> _FakeSession {
             self.initiated.store(true);
-            (
-                _FakeSession {
-                    terminated: self.terminated,
-                    next_event_calls: self.next_event_calls,
-                    terminate_fails: false,
-                },
-                _DummyVerifier {},
-            )
+            _FakeSession {
+                terminated: self.terminated,
+                next_event_calls: self.next_event_calls,
+                terminate_fails: false,
+            }
         }
     }
 }
@@ -465,7 +459,8 @@ testset "runner_stop" {
         };
         let writer =
             root.driver.NoopTraceWriter.new<_StopTestAction, _StopTestAction, _StopTestState>();
-        let (let session, let verifier) = driver.new_session(root.driver.RunId.default());
+        let verifier = _DummyVerifier {};
+        let session = driver.new_session(root.driver.RunId.default());
 
         run<
             _StopTestAction,
@@ -609,5 +604,78 @@ testset "runner_stop" {
         assert.equal(finish_count, 1);
         assert.equal(term_count, 3);
         assert.is_true(!logged.some((m) -> { m.includes("write failed") }))
+    }
+
+    test "terminate_failure_on_clean_stop_is_recorded_in_trace" {
+        let terminated = root.driver.AtomicBool.new(false);
+        let session = _FakeSession {
+            terminated: terminated,
+            next_event_calls: root.driver.AtomicInt.new(0),
+            terminate_fails: true,
+        };
+        let writer = _ErrorWriter { written: null };
+        let strategy = _StopImmediatelyStrategy {};
+        let err_msg = {
+            run<
+                _StopTestAction,
+                _StopTestAction,
+                _StopTestState,
+                _FakeSession,
+                _StopImmediatelyStrategy,
+                _ErrorWriter,
+            >(
+                session,
+                strategy,
+                _DummyVerifier {},
+                writer,
+                null,
+                null,
+                root.driver.AtomicBool.new(false),
+            );
+            ""
+        } catch (e) {
+            let err: root.driver.DriverError => err.to_string(),
+        };
+        assert.is_true(terminated.load());
+        assert.equal(err_msg, "failed to terminate the session: terminate failed");
+        assert.equal(writer.written, _WrittenError {
+            error: root.model.StepErrorFailed {
+                message: "failed to terminate the session: terminate failed",
+            },
+            action_pending: false,
+        })
+    }
+}
+
+class _StopImmediatelyStrategy {
+    implements RunStrategy<_StopTestAction, _StopTestAction, _StopTestState> {
+        type StopValue = _Unit;
+
+        function on_new_state(
+            self,
+            state: _StopTestState,
+            leaves: root.tree.Leaves<_StopTestAction>,
+            last_action: _StopTestAction?,
+            snapshots: bombadil_schema.Snapshot[],
+            properties: PropertiesState,
+        ) -> ControlFlow<_Unit, root.model.Picked<_StopTestAction>> {
+            ControlFlowStop { value: _Unit {} }
+        }
+
+        function deadline(self) -> bombadil_schema.Time? {
+            null
+        }
+
+        function on_time_limit(self) -> _Unit {
+            _Unit {}
+        }
+
+        function on_stalled(self) -> _Unit {
+            _Unit {}
+        }
+
+        function on_interrupted(self) -> _Unit {
+            _Unit {}
+        }
     }
 }
